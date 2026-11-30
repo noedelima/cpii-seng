@@ -137,6 +137,12 @@ function renderHeader() {
     el('div', { class: 'header-inner' }, btnMenu, marca(),
       el('div', { class: 'header-acoes' }, btnTema, sino, usuario)),
   ];
+  // Homologação/prévia (hosts ...-homolog. ou ...-<nº do PR>. do SWA): o código é
+  // de teste, mas o banco é o de PRODUÇÃO — o aviso evita gravações por engano.
+  if (/^[a-z-]+-[0-9a-f]+-[a-z0-9]+\./.test(location.hostname)) {
+    partes.push(el('div', { class: 'faixa-demo faixa-homolog', role: 'note' },
+      'Ambiente de homologação — o que for gravado aqui vai para os dados reais do Portal.'));
+  }
   if (s.mode === 'demo') {
     partes.push(el('div', { class: 'faixa-demo', role: 'note' },
       'Modo demonstração — dados fictícios armazenados apenas neste navegador. ',
