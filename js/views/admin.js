@@ -144,7 +144,7 @@ function secaoUsuarios(s, user, rerender) {
 
     formWrap.replaceChildren(el('section', { class: 'card' },
       el('h2', {}, u.uid ? `Editar — ${u.nome}` : 'Novo usuário'),
-      !u.uid ? el('p', { class: 'nota' }, 'A credencial é criada aqui mesmo. Informe a senha inicial à pessoa, que poderá trocá-la em "Minha conta" (nome no topo da página).') : null,
+      !u.uid ? el('p', { class: 'nota' }, 'A credencial é criada aqui mesmo. Informe a senha inicial à pessoa, que poderá trocá-la em "Meu espaço" (menu do nome, no topo da página).') : null,
       travaProprio ? el('p', { class: 'nota' }, 'Seu próprio perfil e sua situação só podem ser alterados por um administrador.') : null,
       travaAdmin ? el('p', { class: 'nota' }, ehProprioAdmin
         ? 'Você não pode revogar o próprio perfil de administrador — somente outro administrador pode fazê-lo.'

@@ -270,7 +270,7 @@ Na página **Início**, autenticado, o cartão **Carga da equipe** consolida a p
 
 **Perfil necessário: Chefe de Seção (ou Administrador).**
 
-O cadastro está em **Profissionais** (menu superior).
+O cadastro está em **Equipe** (menu lateral, grupo **Seção**).
 
 @fig eng-profissionais
 

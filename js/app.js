@@ -3,8 +3,8 @@
 // =============================================================================
 import { el, toast } from './ui.js';
 import { APP } from './config.js';
+import { navegacaoPara, itemAtivo, icone, ICONES } from './navegacao.js';
 import { initStore, store } from './store.js';
-import { can } from './auth.js';
 import { EMBLEMA } from './logos.js';
 import { viewInicio } from './views/inicio.js';
 import { viewChamadosHub } from './views/chamados-hub.js';
@@ -22,6 +22,17 @@ import { viewChamado } from './views/chamado.js';
 const main = document.getElementById('app');
 const header = document.getElementById('cabecalho');
 const rodape = document.getElementById('rodape');
+// Casca (v2.1): coluna lateral + gaveta. Criadas aqui se o index.html em cache
+// ainda for o anterior — o app nunca depende da ordem de atualização dos arquivos.
+let lateral = document.getElementById('lateral');
+if (!lateral) {
+  const corpo = el('div', { id: 'corpo' });
+  main.before(corpo);
+  lateral = el('aside', { id: 'lateral' });
+  corpo.append(lateral, main);
+}
+let gaveta = document.getElementById('gaveta');
+if (!gaveta) { gaveta = el('div', { id: 'gaveta', hidden: true }); rodape.before(gaveta); }
 
 // ---- Tema claro/escuro -------------------------------------------------------
 function temaAtual() { return document.documentElement.dataset.tema; }
@@ -32,48 +43,99 @@ function alternarTema() {
   renderHeader();
 }
 
+// ---- Estado da casca ---------------------------------------------------------
+// Lateral recolhida: preferência por navegador, como o tema. Gaveta (celular) e
+// menu do usuário são estados de sessão — fecham ao navegar e com Esc.
+let navRecolhida = localStorage.getItem('seng-nav-recolhida') === '1';
+let gavetaAberta = false;
+let menuUsuario = false;
+const mqLarga = window.matchMedia('(min-width: 1024px)');
+const PAPEL_CURTO = { campus: 'Campus', engenharia: 'Engenharia', estagiario: 'Estágio',
+  administrativo: 'Apoio', chefe: 'Chefia', codir: 'CODIR', admin: 'Admin' };
+const rotaAtual = () => (location.hash || '#/').split('?')[0];
+
+function alternarMenu() {
+  if (mqLarga.matches) {
+    navRecolhida = !navRecolhida;
+    localStorage.setItem('seng-nav-recolhida', navRecolhida ? '1' : '0');
+  } else {
+    gavetaAberta = !gavetaAberta;
+  }
+  renderCasca();
+  header.querySelector('.btn-menu')?.focus();
+}
+function fecharGaveta() { if (gavetaAberta) { gavetaAberta = false; renderCasca(); } }
+function fecharMenuUsuario() { if (menuUsuario) { menuUsuario = false; renderHeader(); } }
+
+window.addEventListener('hashchange', () => { gavetaAberta = false; menuUsuario = false; });
+document.addEventListener('click', fecharMenuUsuario);
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || (!gavetaAberta && !menuUsuario)) return;
+  const eraGaveta = gavetaAberta;
+  gavetaAberta = false; menuUsuario = false;
+  renderCasca();
+  header.querySelector(eraGaveta ? '.btn-menu' : '.user-btn')?.focus();
+});
+mqLarga.addEventListener('change', () => { gavetaAberta = false; renderCasca(); });
+gaveta.addEventListener('click', fecharGaveta); // toque fora do painel
+
+function marca(compacta = false) {
+  return el('a', { class: `marca${compacta ? ' compacta' : ''}`, href: '#/' },
+    el('span', { class: 'marca-selo' },
+      el('img', { src: EMBLEMA, alt: compacta ? '' : 'Brasão do Colégio Pedro II', width: 28, height: 23 })),
+    el('span', { class: 'marca-texto' },
+      el('strong', {}, APP.nome),
+      el('span', {}, APP.orgao)));
+}
+
 // ---- Cabeçalho -----------------------------------------------------------------
 function renderHeader() {
   const s = store();
   const user = s.user;
-  const rota = (location.hash || '#/').split('?')[0];
-  const navlink = (href, txt) => el('a', { href, class: `nav-link ${rota === href ? 'ativo' : ''}` }, txt);
+  const rota = rotaAtual();
+  const larga = mqLarga.matches;
 
-  // "Início" não aparece no menu: a marca (logo) à esquerda já leva para lá.
-  const nav = el('nav', { class: 'nav', 'aria-label': 'Navegação principal' },
-    navlink('#/chamados', 'Chamados'),
-    user && can(user, 'verInterno') ? navlink('#/equipe', 'Equipe') : null,
-    user && ['engenharia', 'estagiario', 'administrativo', 'chefe', 'admin'].includes(user.role) ? navlink('#/agenda', 'Agenda') : null,
-    user && (can(user, 'usuarios') || can(user, 'params')) ? navlink('#/admin', 'Administração') : null,
-    navlink('#/ajuda', 'Ajuda'),
-  );
+  const btnMenu = el('button', {
+    class: 'btn-ic btn-menu', type: 'button',
+    title: larga ? (navRecolhida ? 'Expandir menu' : 'Recolher menu') : 'Abrir menu de navegação',
+    'aria-label': larga ? (navRecolhida ? 'Expandir menu' : 'Recolher menu') : 'Abrir menu de navegação',
+    'aria-expanded': String(larga ? !navRecolhida : gavetaAberta),
+    'aria-controls': larga ? 'lateral' : 'gaveta',
+    onclick: (e) => { e.stopPropagation(); alternarMenu(); },
+  }, icone(ICONES.menu));
+
+  const escuro = temaAtual() === 'escuro';
+  const btnTema = el('button', {
+    class: 'btn-ic', type: 'button', title: escuro ? 'Tema claro' : 'Tema escuro',
+    'aria-label': escuro ? 'Mudar para o tema claro' : 'Mudar para o tema escuro', onclick: alternarTema,
+  }, icone(escuro ? ICONES.sol : ICONES.lua));
 
   const naoLidas = (user && typeof s.listNotificacoes === 'function') ? s.listNotificacoes().filter(n => !n.lida).length : 0;
   const sino = user ? el('a', {
-    class: `btn icone notif-sino${naoLidas ? ' tem' : ''} ${rota === '#/conta' ? 'ativo' : ''}`,
+    class: `btn-ic notif-sino${naoLidas ? ' tem' : ''}${rota === '#/conta' ? ' ativo' : ''}`,
     href: '#/conta', 'aria-label': naoLidas ? `Notificações no Meu espaço — ${naoLidas} não lida(s)` : 'Notificações (Meu espaço)',
     title: naoLidas ? `Notificações — ${naoLidas} não lida(s)` : 'Notificações',
-  }, '\u{1F514}', naoLidas ? el('span', { class: 'notif-badge' }, naoLidas > 99 ? '99+' : String(naoLidas)) : null) : null;
+  }, icone(ICONES.sino), naoLidas ? el('span', { class: 'notif-badge' }, naoLidas > 99 ? '99+' : String(naoLidas)) : null) : null;
 
-  const acoes = el('div', { class: 'header-acoes' },
-    el('button', { class: 'btn icone', title: 'Alternar tema claro/escuro', 'aria-label': 'Alternar tema',
-      onclick: alternarTema }, temaAtual() === 'escuro' ? '☀' : '☾'),
-    user
-      ? el('div', { class: 'user-box' },
-          sino,
-          el('a', { class: 'user-nome', href: '#/conta', title: 'Minha conta — dados e troca de senha' }, user.nome),
-          el('button', { class: 'btn ghost sm', onclick: async () => { await s.logout(); toast('Sessão encerrada.'); location.hash = '#/'; } }, 'Sair'))
-      : el('a', { class: 'btn ghost sm', href: '#/login' }, 'Entrar'),
-  );
+  const sair = async () => { menuUsuario = false; await s.logout(); toast('Sessão encerrada.'); location.hash = '#/'; };
+  const usuario = user
+    ? el('div', { class: 'user-menu' },
+        el('button', {
+          class: 'user-btn', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': String(menuUsuario),
+          title: 'Meu espaço e sessão',
+          onclick: (e) => { e.stopPropagation(); menuUsuario = !menuUsuario; renderHeader(); header.querySelector('.user-btn')?.focus(); },
+        },
+          el('span', { class: 'user-nome' }, user.nome || user.email || ''),
+          el('span', { class: 'user-papel' }, PAPEL_CURTO[user.role] || user.role || ''),
+          icone(ICONES.seta, null, 'ic ic-sm')),
+        menuUsuario ? el('div', { class: 'user-pop', role: 'menu' },
+          el('a', { role: 'menuitem', href: '#/conta' }, 'Meu espaço'),
+          el('button', { role: 'menuitem', type: 'button', onclick: sair }, 'Sair')) : null)
+    : (rota !== '#/login' ? el('a', { class: 'entrar', href: '#/login' }, 'Entrar') : null);
 
   const partes = [
-    el('div', { class: 'header-inner' },
-      el('a', { class: 'marca', href: '#/' },
-        el('img', { src: EMBLEMA, alt: 'Brasão do Colégio Pedro II', width: 40, height: 33 }),
-        el('div', { class: 'marca-texto' },
-          el('strong', {}, APP.nome),
-          el('span', {}, APP.orgao))),
-      nav, acoes),
+    el('div', { class: 'header-inner' }, btnMenu, marca(),
+      el('div', { class: 'header-acoes' }, btnTema, sino, usuario)),
   ];
   if (s.mode === 'demo') {
     partes.push(el('div', { class: 'faixa-demo', role: 'note' },
@@ -82,6 +144,66 @@ function renderHeader() {
   }
   header.replaceChildren(...partes);
 }
+
+// ---- Navegação lateral (coluna do desktop e gaveta do celular) ------------------
+// Dica flutuante da coluna recolhida: `fixed` e posicionada por JS, porque a
+// coluna rola (overflow) e recortaria um filho absoluto.
+let dica = null;
+function mostrarDica(e, texto) {
+  if (!dica) { dica = el('span', { id: 'nav-dica', role: 'tooltip' }); document.body.append(dica); }
+  const r = e.currentTarget.getBoundingClientRect();
+  dica.textContent = texto;
+  dica.style.top = (r.top + r.height / 2) + 'px';
+  dica.hidden = false;
+}
+function ocultarDica() { if (dica) dica.hidden = true; }
+
+function construirNav(recolhida, aoNavegar) {
+  const s = store();
+  const user = s.user;
+  const rota = rotaAtual();
+  const naoLidas = (user && typeof s.listNotificacoes === 'function') ? s.listNotificacoes().filter(n => !n.lida).length : 0;
+  const nav = el('nav', { class: `nav-lateral${recolhida ? ' recolhida' : ''}`, 'aria-label': 'Navegação principal' });
+  for (const g of navegacaoPara(user)) {
+    if (g.rodape) nav.append(el('div', { class: 'nav-sep-rodape' }));
+    // Rótulo do grupo; recolhida, vira um tracinho (mantém o ritmo sem texto cortado).
+    if (g.titulo) nav.append(recolhida ? el('div', { class: 'nav-traco', title: g.titulo }) : el('p', { class: 'nav-titulo' }, g.titulo));
+    for (const i of g.itens) {
+      const ativo = itemAtivo(i, rota);
+      const selo = (i.selo === 'notif' && naoLidas) ? (naoLidas > 99 ? '99+' : String(naoLidas)) : null;
+      nav.append(el('a', {
+        href: i.href, class: `nav-item${ativo ? ' ativo' : ''}`,
+        'aria-current': ativo ? 'page' : null,
+        'aria-label': recolhida ? (selo ? `${i.label} — ${selo} não lida(s)` : i.label) : null,
+        onclick: aoNavegar || null,
+        ...(recolhida ? {
+          onmouseenter: (e) => mostrarDica(e, i.label), onmouseleave: ocultarDica,
+          onfocus: (e) => mostrarDica(e, i.label), onblur: ocultarDica,
+        } : {}),
+      },
+        icone(i.d, i.d2),
+        recolhida ? null : el('span', { class: 'nav-rotulo' }, i.label),
+        selo ? el('span', { class: 'nav-badge' }, selo) : null));
+    }
+  }
+  return nav;
+}
+
+function renderLateral() {
+  ocultarDica();
+  lateral.classList.toggle('recolhida', navRecolhida);
+  lateral.replaceChildren(construirNav(navRecolhida));
+  gaveta.hidden = !gavetaAberta;
+  document.body.classList.toggle('sem-rolagem', gavetaAberta);
+  gaveta.replaceChildren(...(gavetaAberta ? [
+    el('div', { class: 'gaveta-painel', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Menu de navegação',
+      onclick: (e) => e.stopPropagation() },
+      el('div', { class: 'gaveta-topo' }, marca(true)),
+      construirNav(false, fecharGaveta)),
+  ] : []));
+}
+
+function renderCasca() { renderHeader(); renderLateral(); }
 
 // ---- Roteador --------------------------------------------------------------------
 const rotas = [
@@ -116,7 +238,7 @@ function render() {
     renderAgendado = false;
     const hash = location.hash || '#/';
     const rota = rotas.find(r => r.re.test(hash));
-    renderHeader();
+    renderCasca();
     main.replaceChildren();
     if (!rota) { location.hash = '#/'; return; }
     const m = hash.match(rota.re);
