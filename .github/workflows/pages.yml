@@ -9,6 +9,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: read # o deploy-pages lista o artefato desta execucao pela API de Actions
 
 concurrency:
   group: pages
