@@ -51,7 +51,7 @@ export const api = {
   claimsSelf: () => req('POST', '/claims/self'),
   claimsSync: (uid) => req('POST', '/claims/sync', { uid }),
   // v1.31: criação de credenciais pelo servidor (cadastro público desativado).
-  criarCredencial: (email, senha) => req('POST', '/usuarios/credencial', { email, senha }),
+  criarCredencial: (email, senha, externo = false) => req('POST', '/usuarios/credencial', { email, senha, externo }),
 };
 
 // Roteamento híbrido. Fase 2 concluída: a API é o caminho de escrita PADRÃO

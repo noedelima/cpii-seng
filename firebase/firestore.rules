@@ -1,6 +1,6 @@
 rules_version = '2';
 // =============================================================================
-// Portal da Engenharia (cpii-seng) — Security Rules (Cloud Firestore) — v2.0
+// Portal da Engenharia (cpii-seng) — Security Rules (Cloud Firestore) — v3.0
 // Publicar com: firebase deploy --only firestore:rules --project cpii-seng
 //
 // v2.0 (ADR-004 — ENTRADA ÚNICA): chamado e demanda são FASES de um mesmo
@@ -469,19 +469,146 @@ service cloud.firestore {
       return !('matricula' in d) || d.matricula == null
           || (d.matricula is string && d.matricula.matches('[0-9]{4,12}'));
     }
+    // =========================================================================
+    // MÓDULO DE MANUTENÇÃO (v3.0 — ADR-005) — fase 1: cadastros
+    // Perfis EXTERNOS (empresas de manutenção): planejador e manutencao. O perfil
+    // externo sozinho não dá acesso a nada — o acesso vem do VÍNCULO com o campus
+    // (/equipes/{campus}_{uid}), que só o gestor daquele campus (Prefeito/DIAD =
+    // perfil campus) ou a Chefia grava.
+    // =========================================================================
+    function papelExterno(r) { return r in ['planejador', 'manutencao']; }
+    function isGestor() { return ativo() && role() == 'campus'; }
+    function meusCampi() { return perfil().get('campi', []).concat([perfil().get('campus', '')]); }
+    function vinculoDe(campusId) {
+      return /databases/$(database)/documents/equipes/$(campusId + '_' + request.auth.uid);
+    }
+    function isExternoDe(campusId) {
+      return ativo() && papelExterno(role())
+        && exists(vinculoDe(campusId))
+        && get(vinculoDe(campusId)).data.get('ativo', true) != false;
+    }
+
+    // ---------- modelos de verificação (checklists) — SENG mantém; todos os perfis leem
+    // Cada versão é um documento ({familia}_v{versao}); versão publicada é imutável
+    // (só muda vigente/status). Rascunho nunca é vigente.
+    function modeloValido(m) {
+      return m.nome is string && m.nome.size() > 0 && m.nome.size() <= 120
+        && m.familia is string && m.familia.size() > 0 && m.familia.size() <= 40
+        && m.versao is int && m.versao >= 1
+        && m.status in ['rascunho', 'publicado', 'arquivado']
+        && m.vigente is bool
+        && m.tipoAtivo is string && m.tipoAtivo.size() <= 40
+        && m.periodicidade is map
+        && m.periodicidade.n is int && m.periodicidade.n >= 1 && m.periodicidade.n <= 120
+        && m.periodicidade.unidade in ['dia', 'mes', 'ano']
+        && m.itens is list && m.itens.size() <= 80
+        && (m.status != 'rascunho' || m.vigente == false)
+        && (m.status != 'arquivado' || m.vigente == false)
+        && (m.status != 'publicado' || m.itens.size() >= 1);
+    }
+    match /manutModelos/{id} {
+      allow read: if ativo();
+      allow create: if isEng() && modeloValido(request.resource.data)
+        && request.resource.data.status == 'rascunho'
+        && id == request.resource.data.familia + '_v' + string(request.resource.data.versao);
+      allow update: if isEng() && modeloValido(request.resource.data)
+        && request.resource.data.familia == resource.data.familia
+        && request.resource.data.versao == resource.data.versao
+        && ( resource.data.status == 'rascunho'
+          || ( request.resource.data.status != 'rascunho'
+               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['vigente', 'status', 'atualizadoEm']) ) );
+      allow delete: if isEng() && resource.data.status == 'rascunho';
+    }
+
+    // ---------- ativos (estruturas, instalações e equipamentos) — por campus
+    function ativoValido(a) {
+      return a.campus is string && a.campus.size() > 0 && a.campus.size() <= 8
+        && a.nome is string && a.nome.size() > 0 && a.nome.size() <= 120
+        && a.tipo is string && a.tipo.size() > 0 && a.tipo.size() <= 40
+        && a.situacao in ['ativo', 'inativo']
+        && (!('local' in a) || (a.local is string && a.local.size() <= 160))
+        && (!('identificacao' in a) || (a.identificacao is string && a.identificacao.size() <= 60))
+        && (!('fabricante' in a) || (a.fabricante is string && a.fabricante.size() <= 120))
+        && (!('obs' in a) || (a.obs is string && a.obs.size() <= 2000))
+        && a.planos is list && a.planos.size() <= 12;
+    }
+    match /ativos/{id} {
+      allow read: if isInterno() || isApoio()
+        || (resource != null && (isCampusDe(resource.data.campus) || isExternoDe(resource.data.campus)));
+      allow create: if ativoValido(request.resource.data)
+        && (isChefe() || isCampusDe(request.resource.data.campus));
+      allow update: if ativoValido(request.resource.data)
+        && request.resource.data.campus == resource.data.campus
+        && (isChefe() || isCampusDe(resource.data.campus));
+      allow delete: if isChefe();
+    }
+
+    // ---------- empresas de manutenção — id = CNPJ (unicidade). O gestor só
+    // acrescenta/retira os SEUS campi; edita os demais dados se a empresa atende
+    // algum campus seu.
+    function empresaValida(e) {
+      return e.nome is string && e.nome.size() > 0 && e.nome.size() <= 160
+        && e.cnpj is string && e.cnpj.matches('^[0-9]{14}$')
+        && e.campi is list && e.campi.size() <= 20
+        && (!('contrato' in e) || e.contrato == null || e.contrato is map);
+    }
+    match /empresas/{id} {
+      allow read: if ativo();
+      allow create: if empresaValida(request.resource.data) && id == request.resource.data.cnpj
+        && ( isChefe()
+          || (isGestor() && request.resource.data.campi.size() >= 1
+              && meusCampi().hasAll(request.resource.data.campi)) );
+      allow update: if empresaValida(request.resource.data)
+        && request.resource.data.cnpj == resource.data.cnpj
+        && ( isChefe()
+          || ( isGestor()
+               && meusCampi().hasAll(resource.data.campi.removeAll(request.resource.data.campi))
+               && meusCampi().hasAll(request.resource.data.campi.removeAll(resource.data.campi))
+               && ( resource.data.campi.hasAny(meusCampi())
+                 || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['campi', 'atualizadoEm']) ) ) );
+      allow delete: if isChefe();
+    }
+
+    // ---------- equipes: VÍNCULO pessoa externa × campus (é o que dá acesso)
+    match /equipes/{id} {
+      allow read: if isInterno() || isApoio()
+        || (resource != null && signedIn()
+            && (isCampusDe(resource.data.campus) || resource.data.uid == request.auth.uid));
+      allow create, update: if (isChefe() || isCampusDe(request.resource.data.campus))
+        && id == request.resource.data.campus + '_' + request.resource.data.uid
+        && request.resource.data.keys().hasOnly(['campus', 'uid', 'nome', 'email', 'role', 'empresaId',
+                                                  'ativo', 'criadoEm', 'atualizadoEm', 'criadoPor'])
+        && papelExterno(request.resource.data.role)
+        && request.resource.data.ativo is bool
+        && request.resource.data.nome is string && request.resource.data.nome.size() <= 80
+        && request.resource.data.empresaId is string && request.resource.data.empresaId.matches('^[0-9]{14}$')
+        // a pessoa precisa ter perfil EXTERNO com o mesmo papel (nunca um usuário interno)
+        && getAfter(/databases/$(database)/documents/usuarios/$(request.resource.data.uid)).data.role
+             == request.resource.data.role;
+      allow delete: if isChefe() || isCampusDe(resource.data.campus);
+    }
+
     // v2.0.2: o Chefe de Seção também gerencia usuários — exceto Administradores
     // (não cria/promove admin, não edita conta de admin) e sem alterar o próprio
     // perfil/situação. Exclusão continua só com o Admin.
+    // v3.0: o gestor do campus cria o PERFIL de pessoas externas (sem campi — o
+    // acesso vem do vínculo) e corrige o nome; lê os perfis externos (para
+    // localizar por e-mail quem já atende outro campus).
     function usuarioValido(d) {
-      return d.role in ['campus','engenharia','estagiario','administrativo','chefe','codir','admin']
+      return d.role in ['campus','engenharia','estagiario','administrativo','chefe','codir','admin','planejador','manutencao']
         && d.nome is string && d.nome.size() <= 80
         && matriculaValida(d);
     }
     function isSoChefe() { return ativo() && role() == 'chefe'; }
     match /usuarios/{uid} {
-      allow read: if isChefe() || (signedIn() && request.auth.uid == uid);
+      allow read: if isChefe() || (signedIn() && request.auth.uid == uid)
+        || (resource != null && isGestor() && papelExterno(resource.data.role));
       allow create: if usuarioValido(request.resource.data)
-        && (isAdmin() || (isSoChefe() && request.resource.data.role != 'admin'));
+        && ( isAdmin()
+          || (isSoChefe() && request.resource.data.role != 'admin')
+          || ( isGestor() && papelExterno(request.resource.data.role)
+               && request.resource.data.keys().hasOnly(['nome', 'email', 'role', 'ativo'])
+               && request.resource.data.ativo == true ) );
       allow update: if usuarioValido(request.resource.data)
         && ( (isAdmin()
               && ( resource.data.role != 'admin'
@@ -491,7 +618,9 @@ service cloud.firestore {
               && resource.data.role != 'admin' && request.resource.data.role != 'admin'
               && (request.auth.uid != uid
                   || (request.resource.data.role == resource.data.role
-                      && request.resource.data.get('ativo', true) == resource.data.get('ativo', true)))) );
+                      && request.resource.data.get('ativo', true) == resource.data.get('ativo', true))))
+          || (isGestor() && papelExterno(resource.data.role)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nome'])) );
       allow delete: if isAdmin() && resource.data.role != 'admin';
     }
 

@@ -10,6 +10,8 @@ import { PARAMS_DEFAULT, CATEGORIAS_CHAMADO, STATUS_CHAMADO_ABERTO, slaChamado }
 import { calcularTransparencia } from './calc.js';
 import { FIREBASE_CONFIG } from './firebase-config.js';
 import { seedDemo } from './seed.js';
+import { seedManut } from './manut-seed.js';
+import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS, podeGerirCampus } from './manut.js';
 
 const LS_KEY = 'seng-demandas-demo-v1';
 const LS_SESSION = 'seng-demandas-sessao-v1';
@@ -43,6 +45,13 @@ class DemoProvider {
         ...(this.db.chamados || []).map(({ status, demandaId, ...c }) => ({ ...c, trilha: 'chamado', statusChamado: status })),
       ];
       delete this.db.demandas; delete this.db.chamados;
+      this._save();
+    }
+    // v3.0 (ADR-005): módulo de Manutenção — dados fictícios na primeira carga.
+    if (!this.db.manut) {
+      const m = seedManut();
+      this.db.manut = { modelos: m.modelos, ativos: m.ativos, empresas: m.empresas, equipes: m.equipes };
+      m.usuarios.forEach(u => { if (!this.db.usuarios.some(x => x.uid === u.uid)) this.db.usuarios.push(u); });
       this._save();
     }
   }
@@ -410,6 +419,159 @@ class DemoProvider {
       this._log('Usuário criado', u.email, `perfil: ${u.role}`);
     }
     this._save();
+  }
+
+  // ===========================================================================
+  // Módulo de Manutenção (v3.0 — ADR-005) — modo demonstração. Mesmas regras de
+  // visibilidade e de permissão das Security Rules (produção).
+  // ===========================================================================
+  _idNovo(prefixo) { return prefixo + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+  // Campi que o usuário enxerga (null = todos). Pessoa externa: os dos seus vínculos ativos.
+  campiManut() {
+    if (!this.user) return [];
+    if (PAPEIS_EXTERNOS.includes(this.user.role))
+      return this.db.manut.equipes.filter(v => v.uid === this.user.uid && v.ativo !== false).map(v => v.campus);
+    return campiVisiveis(this.user);
+  }
+  _exigeSeng() { if (!['engenharia', 'chefe', 'admin'].includes(this.user?.role)) throw new Error('Somente a Seção de Engenharia mantém os modelos.'); }
+  _exigeGestor(campus) { if (!podeGerirCampus(this.user, campus)) throw new Error('Somente o gestor do campus (ou a Chefia) pode alterar este cadastro.'); }
+
+  listModelos() { return this.user ? this.db.manut.modelos : []; }
+  async salvarModelo(m) {
+    this._exigeSeng();
+    const dados = normalizarModelo(m);
+    const agora = Date.now();
+    if (m.id) {
+      const atual = this.db.manut.modelos.find(x => x.id === m.id);
+      if (!atual || atual.status !== 'rascunho') throw new Error('Só rascunhos podem ser editados — crie uma nova versão.');
+      Object.assign(atual, dados, { atualizadoEm: agora });
+      this._log('Modelo de verificação editado', m.id, dados.nome); this._save(); return m.id;
+    }
+    const familia = this._idNovo('m');
+    const id = `${familia}_v1`;
+    this.db.manut.modelos.push({ id, ...dados, familia, versao: 1, status: 'rascunho', vigente: false,
+      autor: { uid: this.user.uid, nome: this.user.nome }, criadoEm: agora, atualizadoEm: agora });
+    this._log('Modelo de verificação criado', id, dados.nome); this._save(); return id;
+  }
+  async publicarModelo(id) {
+    this._exigeSeng();
+    const m = this.db.manut.modelos.find(x => x.id === id);
+    if (!m || m.status !== 'rascunho') throw new Error('Só rascunhos podem ser publicados.');
+    if (!(m.itens || []).length) throw new Error('Inclua ao menos um item de verificação antes de publicar.');
+    const agora = Date.now();
+    this.db.manut.modelos.forEach(x => { if (x.familia === m.familia && x.vigente) { x.vigente = false; x.atualizadoEm = agora; } });
+    Object.assign(m, { status: 'publicado', vigente: true, publicadoEm: agora, atualizadoEm: agora });
+    this._log('Modelo de verificação publicado', id, `${m.nome} — v${m.versao}`); this._save();
+  }
+  async novaVersaoModelo(id) {
+    this._exigeSeng();
+    const m = this.db.manut.modelos.find(x => x.id === id);
+    if (!m) throw new Error('Modelo não encontrado.');
+    const daFamilia = this.db.manut.modelos.filter(x => x.familia === m.familia);
+    if (daFamilia.some(x => x.status === 'rascunho')) throw new Error('Já existe um rascunho deste modelo — edite-o ou exclua-o.');
+    const versao = Math.max(...daFamilia.map(x => x.versao || 1)) + 1;
+    const novoId = `${m.familia}_v${versao}`;
+    const agora = Date.now();
+    this.db.manut.modelos.push({ id: novoId, ...normalizarModelo(m), familia: m.familia, versao, status: 'rascunho', vigente: false,
+      autor: { uid: this.user.uid, nome: this.user.nome }, criadoEm: agora, atualizadoEm: agora });
+    this._log('Nova versão de modelo (rascunho)', novoId, m.nome); this._save(); return novoId;
+  }
+  async arquivarModelo(id) {
+    this._exigeSeng();
+    const m = this.db.manut.modelos.find(x => x.id === id);
+    if (!m || m.status !== 'publicado') throw new Error('Só modelos publicados podem ser arquivados.');
+    Object.assign(m, { status: 'arquivado', vigente: false, atualizadoEm: Date.now() });
+    this._log('Modelo de verificação arquivado', id, m.nome); this._save();
+  }
+  async excluirModelo(id) {
+    this._exigeSeng();
+    const m = this.db.manut.modelos.find(x => x.id === id);
+    if (!m || m.status !== 'rascunho') throw new Error('Só rascunhos podem ser excluídos.');
+    this.db.manut.modelos = this.db.manut.modelos.filter(x => x.id !== id);
+    this._log('Rascunho de modelo excluído', id, m.nome); this._save();
+  }
+
+  listAtivos() {
+    const vis = this.campiManut();
+    return vis === null ? this.db.manut.ativos : this.db.manut.ativos.filter(a => vis.includes(a.campus));
+  }
+  async salvarAtivo(a) {
+    const dados = normalizarAtivo(a);
+    const agora = Date.now();
+    if (a.id) {
+      const atual = this.db.manut.ativos.find(x => x.id === a.id);
+      if (!atual) throw new Error('Ativo não encontrado.');
+      this._exigeGestor(atual.campus);
+      Object.assign(atual, dados, { campus: atual.campus, atualizadoEm: agora });
+      this._log('Ativo atualizado', a.id, `${atual.campus} · ${dados.nome}`); this._save(); return a.id;
+    }
+    this._exigeGestor(dados.campus);
+    const id = this._idNovo('a');
+    this.db.manut.ativos.push({ id, ...dados, criadoEm: agora, atualizadoEm: agora, criadoPor: this.user.uid });
+    this._log('Ativo cadastrado', id, `${dados.campus} · ${dados.nome}`); this._save(); return id;
+  }
+  async excluirAtivo(id) {
+    if (!['chefe', 'admin'].includes(this.user?.role)) throw new Error('Somente a Chefia exclui ativos — o campus pode inativá-los.');
+    this.db.manut.ativos = this.db.manut.ativos.filter(x => x.id !== id);
+    this._log('Ativo excluído', id); this._save();
+  }
+
+  listEmpresas() { return this.user ? this.db.manut.empresas : []; }
+  async salvarEmpresa(e, campus) {
+    const dados = normalizarEmpresa(e);
+    const agora = Date.now();
+    if (campus) this._exigeGestor(campus);
+    else if (!['chefe', 'admin'].includes(this.user?.role)) throw new Error('Selecione o campus.');
+    const atual = this.db.manut.empresas.find(x => x.id === dados.cnpj);
+    if (!atual) {
+      this.db.manut.empresas.push({ id: dados.cnpj, ...dados, campi: campus ? [campus] : [], criadoEm: agora, atualizadoEm: agora });
+      this._log('Empresa de manutenção cadastrada', dados.cnpj, dados.nome);
+    } else if (!campus || atual.campi.includes(campus)) {
+      Object.assign(atual, { nome: dados.nome, contrato: dados.contrato, atualizadoEm: agora });
+      this._log('Empresa de manutenção atualizada', dados.cnpj, dados.nome);
+    } else {
+      atual.campi.push(campus); atual.atualizadoEm = agora;
+      this._log('Empresa vinculada ao campus', dados.cnpj, `${atual.nome} · ${campus}`);
+    }
+    this._save(); return dados.cnpj;
+  }
+  async desvincularEmpresa(cnpj, campus) {
+    this._exigeGestor(campus);
+    const atual = this.db.manut.empresas.find(x => x.id === cnpj);
+    if (!atual) throw new Error('Empresa não encontrada.');
+    atual.campi = atual.campi.filter(c => c !== campus); atual.atualizadoEm = Date.now();
+    this._log('Empresa desvinculada do campus', cnpj, `${atual.nome} · ${campus}`); this._save();
+  }
+
+  listEquipe() {
+    if (!this.user) return [];
+    if (PAPEIS_EXTERNOS.includes(this.user.role)) return this.db.manut.equipes.filter(v => v.uid === this.user.uid);
+    const vis = campiVisiveis(this.user);
+    return vis === null ? this.db.manut.equipes : this.db.manut.equipes.filter(v => vis.includes(v.campus));
+  }
+  async adicionarPessoa({ campus, empresaId, nome, email, role, senha }) {
+    this._exigeGestor(campus);
+    email = String(email || '').trim().toLowerCase();
+    if (!PAPEIS_EXTERNOS.includes(role)) throw new Error('Perfil inválido.');
+    if (this.db.manut.equipes.some(v => v.campus === campus && v.email === email)) throw new Error('Esta pessoa já tem acesso a este campus.');
+    let u = this.db.usuarios.find(x => x.email.toLowerCase() === email);
+    const jaExistia = !!u;
+    if (u && !PAPEIS_EXTERNOS.includes(u.role)) throw new Error('Este e-mail já pertence a um usuário do Portal com outro perfil. Procure a Seção de Engenharia.');
+    if (u && u.role !== role) throw new Error('Esta pessoa já está cadastrada com outro perfil. Use o mesmo perfil.');
+    if (!u) {
+      if (!senha || senha.length < 6) throw new Error('Defina uma senha inicial com ao menos 6 caracteres.');
+      u = { uid: this._idNovo('u'), email, senha, nome, role, ativo: true };
+      this.db.usuarios.push(u);
+    }
+    this.db.manut.equipes.push({ id: `${campus}_${u.uid}`, campus, uid: u.uid, nome: u.nome, email, role, empresaId, ativo: true, criadoEm: Date.now(), criadoPor: this.user.uid });
+    this._log('Pessoa de empresa vinculada ao campus', email, `${campus} · ${role} · empresa ${empresaId}`);
+    this._save();
+    return { uid: u.uid, jaExistia };
+  }
+  async removerVinculo(campus, uid) {
+    this._exigeGestor(campus);
+    this.db.manut.equipes = this.db.manut.equipes.filter(v => !(v.campus === campus && v.uid === uid));
+    this._log('Vínculo de pessoa de empresa removido', uid, campus); this._save();
   }
 
   // --- Parâmetros ---

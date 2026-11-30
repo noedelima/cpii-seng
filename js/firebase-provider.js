@@ -4,7 +4,8 @@
 // Auth: e-mail/senha. Dados: Cloud Firestore (regras em firebase/firestore.rules).
 // =============================================================================
 import { api, apiLigada } from './api.js';
-import { CATEGORIAS_CHAMADO, STATUS_CHAMADO_ABERTO, slaChamado, PARAMS_DEFAULT } from './config.js';
+import { CATEGORIAS_CHAMADO, STATUS_CHAMADO_ABERTO, slaChamado, PARAMS_DEFAULT, roleNome } from './config.js';
+import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS } from './manut.js';
 import { calcularTransparencia } from './calc.js';
 
 const FB = 'https://www.gstatic.com/firebasejs/10.12.2';
@@ -24,6 +25,8 @@ export class FirebaseProvider {
     this._diretorio = [];
     this._chamados = [];
     this._entradas = [];
+    // Módulo de Manutenção (v3.0)
+    this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = [];
     this._params = null;
     // v1.31 (#1): ficha pública (/publicas) + documentos completos autorizados.
     this._publicas = {};
@@ -104,6 +107,7 @@ export class FirebaseProvider {
           this._internas = {}; this._profissionais = []; this._usuarios = []; this._tarefas = [];
           this._notificacoes = []; this._diretorio = []; this._chamados = []; this._entradas = [];
           this._completas = {}; this._veTodasDemandas = false; this._agenda = null;
+          this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = [];
           this._mesclarDemandas();
         }
         this._emit();
@@ -172,6 +176,7 @@ export class FirebaseProvider {
         (snap) => { this._logs = snap.docs.map(d => ({ id: d.id, ...d.data() })).reverse(); this._emit(); },
         () => {}));
     }
+    this._assinarManut();
   }
 
   _emit() { this._subs.forEach(cb => { try { cb(); } catch (e) { console.error(e); } }); }
@@ -675,6 +680,218 @@ export class FirebaseProvider {
     const ref = await fs.addDoc(fs.collection(this.db, 'profissionais'), p);
     await this._log('Profissional criado', p.nome, p.email || '');
     return ref.id;
+  }
+
+  // ===========================================================================
+  // Módulo de Manutenção (v3.0 — ADR-005) — fase 1: cadastros
+  // Modelos e empresas: todos os perfis leem. Ativos e equipes: SENG vê tudo; o
+  // gestor, os do(s) seu(s) campus; a pessoa externa, os campi dos seus VÍNCULOS
+  // (/equipes) — é o vínculo, e não o perfil, que dá acesso (ver rules).
+  // ===========================================================================
+  _assinarManut() {
+    const fs = this._F;
+    const rl = this.user?.role;
+    const uid = this.user.uid;
+    const internos = ['engenharia', 'estagiario', 'administrativo', 'chefe', 'codir', 'admin'];
+    if (![...internos, 'campus', ...PAPEIS_EXTERNOS].includes(rl)) return;
+    const ouvir = (q, aplicar, nome) => {
+      const un = fs.onSnapshot(q, (snap) => { aplicar(snap.docs.map(d => ({ id: d.id, ...d.data() }))); this._emit(); },
+        (e) => console.warn(nome, e));
+      this._unsubPriv.push(un);
+      return un;
+    };
+    // Por campus, em blocos de 10 (limite do operador `in`).
+    const porCampi = (col, campi, aplicar) => {
+      const blocos = []; const uns = [];
+      for (let i = 0; i < campi.length; i += 10) {
+        const ix = blocos.length; blocos.push([]);
+        uns.push(ouvir(fs.query(fs.collection(this.db, col), fs.where('campus', 'in', campi.slice(i, i + 10))),
+          (l) => { blocos[ix] = l; aplicar(blocos.flat()); }, col));
+      }
+      if (!campi.length) aplicar([]);
+      return uns;
+    };
+    ouvir(fs.collection(this.db, 'manutModelos'), (l) => { this._modelos = l; }, 'manutModelos');
+    ouvir(fs.collection(this.db, 'empresas'), (l) => { this._empresas = l; }, 'empresas');
+    if (internos.includes(rl)) {
+      ouvir(fs.collection(this.db, 'ativos'), (l) => { this._ativos = l; }, 'ativos');
+      ouvir(fs.collection(this.db, 'equipes'), (l) => { this._equipes = l; }, 'equipes');
+    } else if (rl === 'campus') {
+      const campi = (Array.isArray(this.user.campi) && this.user.campi.length) ? this.user.campi : (this.user.campus ? [this.user.campus] : []);
+      porCampi('ativos', campi, (l) => { this._ativos = l; });
+      porCampi('equipes', campi, (l) => { this._equipes = l; });
+    } else {
+      // Pessoa externa: os campi vêm dos vínculos ativos; os ativos são reassinados quando mudam.
+      let atual = null; let uns = [];
+      ouvir(fs.query(fs.collection(this.db, 'equipes'), fs.where('uid', '==', uid)), (l) => {
+        this._equipes = l;
+        const campi = l.filter(v => v.ativo !== false).map(v => v.campus).sort();
+        this.user = { ...this.user, campi };
+        if (campi.join() === atual) return;
+        atual = campi.join();
+        uns.forEach(fn => fn());
+        uns = porCampi('ativos', campi, (x) => { this._ativos = x; });
+      }, 'equipes');
+    }
+  }
+  // Campi que o usuário enxerga no módulo (null = todos).
+  campiManut() { return campiVisiveis(this.user); }
+
+  // Gravação + registro de auditoria no MESMO lote (atômico; as rules conferem o log).
+  async _loteComLog(montar, acao, alvo, detalhes = '') {
+    const fs = this._F;
+    const lote = fs.writeBatch(this.db);
+    montar(lote, (col, id) => fs.doc(this.db, col, id));
+    lote.set(fs.doc(fs.collection(this.db, 'logs')), {
+      ts: Date.now(), uid: this.user.uid, nome: this.user.nome || '', email: this.user.email || '',
+      acao: String(acao || '').slice(0, 120), alvo: String(alvo || '').slice(0, 160), detalhes: String(detalhes || '').slice(0, 1000),
+    });
+    await lote.commit();
+  }
+  _idNovo(prefixo) { return prefixo + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+
+  // --- Modelos de verificação ---------------------------------------------------
+  listModelos() { return this.user ? this._modelos : []; }
+  async salvarModelo(m) {
+    const dados = normalizarModelo(m);
+    const agora = Date.now();
+    if (m.id) {
+      const atual = this._modelos.find(x => x.id === m.id);
+      if (!atual || atual.status !== 'rascunho') throw new Error('Só rascunhos podem ser editados — crie uma nova versão.');
+      await this._loteComLog((lote, doc) => lote.update(doc('manutModelos', m.id), { ...dados, atualizadoEm: agora }),
+        'Modelo de verificação editado', m.id, dados.nome);
+      return m.id;
+    }
+    const familia = this._idNovo('m');
+    const id = `${familia}_v1`;
+    await this._loteComLog((lote, doc) => lote.set(doc('manutModelos', id), {
+      ...dados, familia, versao: 1, status: 'rascunho', vigente: false,
+      autor: { uid: this.user.uid, nome: this.user.nome || '' }, criadoEm: agora, atualizadoEm: agora,
+    }), 'Modelo de verificação criado', id, dados.nome);
+    return id;
+  }
+  async publicarModelo(id) {
+    const m = this._modelos.find(x => x.id === id);
+    if (!m || m.status !== 'rascunho') throw new Error('Só rascunhos podem ser publicados.');
+    if (!(m.itens || []).length) throw new Error('Inclua ao menos um item de verificação antes de publicar.');
+    const agora = Date.now();
+    const anteriores = this._modelos.filter(x => x.familia === m.familia && x.vigente && x.id !== id);
+    await this._loteComLog((lote, doc) => {
+      lote.update(doc('manutModelos', id), { status: 'publicado', vigente: true, publicadoEm: agora, atualizadoEm: agora });
+      anteriores.forEach(a => lote.update(doc('manutModelos', a.id), { vigente: false, atualizadoEm: agora }));
+    }, 'Modelo de verificação publicado', id, `${m.nome} — v${m.versao}`);
+  }
+  async novaVersaoModelo(id) {
+    const m = this._modelos.find(x => x.id === id);
+    if (!m) throw new Error('Modelo não encontrado.');
+    const daFamilia = this._modelos.filter(x => x.familia === m.familia);
+    if (daFamilia.some(x => x.status === 'rascunho')) throw new Error('Já existe um rascunho deste modelo — edite-o ou exclua-o.');
+    const versao = Math.max(...daFamilia.map(x => x.versao || 1)) + 1;
+    const novoId = `${m.familia}_v${versao}`;
+    const agora = Date.now();
+    await this._loteComLog((lote, doc) => lote.set(doc('manutModelos', novoId), {
+      ...normalizarModelo(m), familia: m.familia, versao, status: 'rascunho', vigente: false,
+      autor: { uid: this.user.uid, nome: this.user.nome || '' }, criadoEm: agora, atualizadoEm: agora,
+    }), 'Nova versão de modelo (rascunho)', novoId, m.nome);
+    return novoId;
+  }
+  async arquivarModelo(id) {
+    const m = this._modelos.find(x => x.id === id);
+    if (!m || m.status !== 'publicado') throw new Error('Só modelos publicados podem ser arquivados.');
+    await this._loteComLog((lote, doc) => lote.update(doc('manutModelos', id), { status: 'arquivado', vigente: false, atualizadoEm: Date.now() }),
+      'Modelo de verificação arquivado', id, m.nome);
+  }
+  async excluirModelo(id) {
+    const m = this._modelos.find(x => x.id === id);
+    if (!m || m.status !== 'rascunho') throw new Error('Só rascunhos podem ser excluídos.');
+    await this._loteComLog((lote, doc) => lote.delete(doc('manutModelos', id)), 'Rascunho de modelo excluído', id, m.nome);
+  }
+
+  // --- Ativos ------------------------------------------------------------------------
+  listAtivos() { return this.user ? this._ativos : []; }
+  async salvarAtivo(a) {
+    const dados = normalizarAtivo(a);
+    const agora = Date.now();
+    if (a.id) {
+      const { campus: _c, ...semCampus } = dados; // o campus do ativo não muda
+      await this._loteComLog((lote, doc) => lote.update(doc('ativos', a.id), { ...semCampus, atualizadoEm: agora }),
+        'Ativo atualizado', a.id, `${dados.campus} · ${dados.nome}`);
+      return a.id;
+    }
+    const id = this._idNovo('a');
+    await this._loteComLog((lote, doc) => lote.set(doc('ativos', id), { ...dados, criadoEm: agora, atualizadoEm: agora, criadoPor: this.user.uid }),
+      'Ativo cadastrado', id, `${dados.campus} · ${dados.nome}`);
+    return id;
+  }
+  async excluirAtivo(id) {
+    const a = this._ativos.find(x => x.id === id);
+    await this._loteComLog((lote, doc) => lote.delete(doc('ativos', id)), 'Ativo excluído', id, a ? `${a.campus} · ${a.nome}` : '');
+  }
+
+  // --- Empresas (id = CNPJ) -------------------------------------------------------------
+  listEmpresas() { return this.user ? this._empresas : []; }
+  async salvarEmpresa(e, campus) {
+    const dados = normalizarEmpresa(e);
+    const agora = Date.now();
+    const atual = this._empresas.find(x => x.id === dados.cnpj);
+    if (!atual) {
+      await this._loteComLog((lote, doc) => lote.set(doc('empresas', dados.cnpj), { ...dados, campi: campus ? [campus] : [], criadoEm: agora, atualizadoEm: agora }),
+        'Empresa de manutenção cadastrada', dados.cnpj, `${dados.nome}${campus ? ' · ' + campus : ''}`);
+      return dados.cnpj;
+    }
+    const jaVinculada = !campus || (atual.campi || []).includes(campus);
+    // Empresa de outro campus: o gestor só acrescenta o SEU campus (os demais dados ficam como estão).
+    const patch = jaVinculada ? { nome: dados.nome, contrato: dados.contrato, atualizadoEm: agora }
+      : { campi: [...(atual.campi || []), campus], atualizadoEm: agora };
+    await this._loteComLog((lote, doc) => lote.update(doc('empresas', dados.cnpj), patch),
+      jaVinculada ? 'Empresa de manutenção atualizada' : 'Empresa vinculada ao campus', dados.cnpj, `${atual.nome}${campus ? ' · ' + campus : ''}`);
+    return dados.cnpj;
+  }
+  async desvincularEmpresa(cnpj, campus) {
+    const atual = this._empresas.find(x => x.id === cnpj);
+    if (!atual) throw new Error('Empresa não encontrada.');
+    await this._loteComLog((lote, doc) => lote.update(doc('empresas', cnpj), { campi: (atual.campi || []).filter(c => c !== campus), atualizadoEm: Date.now() }),
+      'Empresa desvinculada do campus', cnpj, `${atual.nome} · ${campus}`);
+  }
+
+  // --- Equipes: vínculo pessoa externa × campus ---------------------------------------------
+  listEquipe() { return this.user ? this._equipes : []; }
+  async adicionarPessoa({ campus, empresaId, nome, email, role, senha }) {
+    const fs = this._F;
+    const agora = Date.now();
+    email = String(email || '').trim().toLowerCase();
+    if (!PAPEIS_EXTERNOS.includes(role)) throw new Error('Perfil inválido.');
+    if (this._equipes.some(v => v.campus === campus && (v.email || '').toLowerCase() === email))
+      throw new Error('Esta pessoa já tem acesso a este campus.');
+    // Já atende outro campus? (o gestor lê os perfis EXTERNOS — rules)
+    const snap = await fs.getDocs(fs.query(fs.collection(this.db, 'usuarios'), fs.where('email', '==', email), fs.where('role', 'in', PAPEIS_EXTERNOS)));
+    const perfil = snap.docs[0] ? { uid: snap.docs[0].id, ...snap.docs[0].data() } : null;
+    let uid = perfil ? perfil.uid : null;
+    if (perfil) {
+      if (perfil.role !== role) throw new Error(`Esta pessoa já está cadastrada como “${roleNome(perfil.role)}”. Use o mesmo perfil.`);
+      if (perfil.ativo === false) throw new Error('A conta desta pessoa está desativada. Procure a Seção de Engenharia.');
+    } else {
+      if (!senha || senha.length < 6) throw new Error('Defina uma senha inicial com ao menos 6 caracteres.');
+      if (!apiLigada()) throw new Error('A criação de credenciais exige a camada de API (Azure).');
+      uid = (await api.criarCredencial(email, senha, true)).uid;
+    }
+    const nomeFinal = perfil ? (perfil.nome || nome) : nome;
+    try {
+      await this._loteComLog((lote, doc) => {
+        if (!perfil) lote.set(doc('usuarios', uid), { nome: nomeFinal, email, role, ativo: true });
+        lote.set(doc('equipes', `${campus}_${uid}`), { campus, uid, nome: nomeFinal, email, role, empresaId, ativo: true, criadoEm: agora, criadoPor: this.user.uid });
+      }, 'Pessoa de empresa vinculada ao campus', email, `${campus} · ${role} · empresa ${empresaId}`);
+    } catch (e) {
+      if (!perfil && e && e.code === 'permission-denied')
+        throw new Error('Este e-mail já pertence a um usuário do Portal com outro perfil. Procure a Seção de Engenharia.');
+      throw e;
+    }
+    return { uid, jaExistia: !!perfil };
+  }
+  async removerVinculo(campus, uid) {
+    const v = this._equipes.find(x => x.campus === campus && x.uid === uid);
+    await this._loteComLog((lote, doc) => lote.delete(doc('equipes', `${campus}_${uid}`)),
+      'Vínculo de pessoa de empresa removido', v ? v.email : uid, campus);
   }
 
   listUsuarios() { return this._usuarios; }
