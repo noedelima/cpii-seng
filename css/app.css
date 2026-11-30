@@ -803,6 +803,8 @@ html[data-tema="escuro"] .btn-link { color: var(--acento); }
 .plano-linha select, .plano-linha input { width: 100%; min-width: 0; }
 .plano-linha .campo-hint { grid-column: 1 / -1; }
 .periodo-linha { display: flex; align-items: center; gap: 8px; }
+.periodo-linha > span { white-space: nowrap; }
+.periodo-linha select { flex: 1; min-width: 0; }
 .periodo-linha input[type="number"] { width: 84px; }
 .manut-itens { margin: 6px 0 0; padding-left: 22px; display: flex; flex-direction: column; gap: 5px; font-size: .92rem; }
 @media (max-width: 760px) {
