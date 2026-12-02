@@ -5,6 +5,7 @@
 import { el, frag, campo, select, toast } from '../ui.js';
 import { CAMPI, CATEGORIAS_CHAMADO, URGENCIA_CHAMADO, categoriaChamado } from '../config.js';
 import { store } from '../store.js';
+import { podeVerManut } from '../manut.js';
 import { can, campiDoUsuario } from '../auth.js';
 import { notificarChamado } from '../notificacoes.js';
 
@@ -73,7 +74,11 @@ export function viewChamadoNovo() {
       el('a', { class: 'btn ghost', href: '#/chamados' }, 'Cancelar'), btn),
   );
 
-  return frag(el('section', { class: 'card pagina-form' },
+  // Transição: em campus com o módulo de Manutenção, a consultoria sobre manutenção corre pela ordem de serviço.
+  const avisoManut = user.role === 'campus' && podeVerManut(user) ? el('section', { class: 'card aviso-card' }, el('p', {},
+    el('strong', {}, 'Manutenção predial: '), 'serviços de manutenção do campus — e as dúvidas técnicas sobre eles — são tratados por ',
+    el('a', { href: '#/manut/os' }, 'ordem de serviço'), ', que pode passar pela consultoria da Engenharia. Use o chamado para obras, projetos, laudos e demais demandas de engenharia.')) : null;
+  return frag(avisoManut, el('section', { class: 'card pagina-form' },
     el('h1', {}, 'Abrir chamado'),
     el('p', { class: 'sub' }, 'Solicitação à Seção de Engenharia. O chamado passa por triagem e pode virar demanda de obra, retornar como consultoria/laudo ou ser encaminhado ao setor responsável.'),
     form));

@@ -4,7 +4,12 @@
 // Auth: e-mail/senha. Dados: Cloud Firestore (regras em firebase/firestore.rules).
 // =============================================================================
 import { api, apiLigada } from './api.js';
-import { CATEGORIAS_CHAMADO, STATUS_CHAMADO_ABERTO, slaChamado, PARAMS_DEFAULT } from './config.js';
+import { CATEGORIAS_CHAMADO, STATUS_CHAMADO_ABERTO, slaChamado, PARAMS_DEFAULT, roleNome } from './config.js';
+import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS,
+  idVerificacao, normalizarResposta, faltasVerificacao, resumoVerificacao, naoConformidades, ciclosPerdidos, registroNaoRealizada,
+  normalizarOS, validarOS, montarOS, numeroOS, etapaAtualOS, avancarOS, devolverOS, pausarOS, retomarOS, cancelarOS, comentarOS,
+  podeManterPadrao, assumirConsultoria, definirFonteCampiLiberados,
+  normalizarClasse, validarClasse, normalizarFluxo, validarFluxo, normalizarLocal, validarLocal, validarAtivo, proximoCodigo } from './manut.js';
 import { calcularTransparencia } from './calc.js';
 
 const FB = 'https://www.gstatic.com/firebasejs/10.12.2';
@@ -24,6 +29,8 @@ export class FirebaseProvider {
     this._diretorio = [];
     this._chamados = [];
     this._entradas = [];
+    // Módulo de Manutenção (v3.0)
+    this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = []; this._classes = []; this._locais = []; this._fluxos = []; this._verifs = []; this._ordens = [];
     this._params = null;
     // v1.31 (#1): ficha pública (/publicas) + documentos completos autorizados.
     this._publicas = {};
@@ -104,6 +111,7 @@ export class FirebaseProvider {
           this._internas = {}; this._profissionais = []; this._usuarios = []; this._tarefas = [];
           this._notificacoes = []; this._diretorio = []; this._chamados = []; this._entradas = [];
           this._completas = {}; this._veTodasDemandas = false; this._agenda = null;
+          this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = []; this._classes = []; this._locais = []; this._fluxos = []; this._verifs = []; this._ordens = [];
           this._mesclarDemandas();
         }
         this._emit();
@@ -172,6 +180,7 @@ export class FirebaseProvider {
         (snap) => { this._logs = snap.docs.map(d => ({ id: d.id, ...d.data() })).reverse(); this._emit(); },
         () => {}));
     }
+    this._assinarManut();
   }
 
   _emit() { this._subs.forEach(cb => { try { cb(); } catch (e) { console.error(e); } }); }
@@ -675,6 +684,533 @@ export class FirebaseProvider {
     const ref = await fs.addDoc(fs.collection(this.db, 'profissionais'), p);
     await this._log('Profissional criado', p.nome, p.email || '');
     return ref.id;
+  }
+
+  // ===========================================================================
+  // Módulo de Manutenção (v3.0 — ADR-005) — fase 1: cadastros
+  // Modelos e empresas: todos os perfis leem. Ativos e equipes: SENG vê tudo; o
+  // gestor, os do(s) seu(s) campus; a pessoa externa, os campi dos seus VÍNCULOS
+  // (/equipes) — é o vínculo, e não o perfil, que dá acesso (ver rules).
+  // ===========================================================================
+  _assinarManut() {
+    definirFonteCampiLiberados(() => this.getParams().manutCampi);   // implantação gradual (config/params)
+    const fs = this._F;
+    const rl = this.user?.role;
+    const uid = this.user.uid;
+    const internos = ['engenharia', 'estagiario', 'administrativo', 'chefe', 'codir', 'admin'];
+    if (![...internos, 'campus', ...PAPEIS_EXTERNOS].includes(rl)) return;
+    const ouvir = (q, aplicar, nome) => {
+      const un = fs.onSnapshot(q, (snap) => { aplicar(snap.docs.map(d => ({ id: d.id, ...d.data() }))); this._emit(); },
+        (e) => console.warn(nome, e));
+      this._unsubPriv.push(un);
+      return un;
+    };
+    // Por campus, em blocos de 10 (limite do operador `in`).
+    const porCampi = (col, campi, aplicar) => {
+      const blocos = []; const uns = [];
+      for (let i = 0; i < campi.length; i += 10) {
+        const ix = blocos.length; blocos.push([]);
+        uns.push(ouvir(fs.query(fs.collection(this.db, col), fs.where('campus', 'in', campi.slice(i, i + 10))),
+          (l) => { blocos[ix] = l; aplicar(blocos.flat()); }, col));
+      }
+      if (!campi.length) aplicar([]);
+      return uns;
+    };
+    ouvir(fs.collection(this.db, 'manutModelos'), (l) => { this._modelos = l; }, 'manutModelos');
+    ouvir(fs.collection(this.db, 'empresas'), (l) => { this._empresas = l; }, 'empresas');
+    ouvir(fs.collection(this.db, 'manutClasses'), (l) => { this._classes = l; }, 'manutClasses');
+    ouvir(fs.collection(this.db, 'manutFluxos'), (l) => { this._fluxos = l; }, 'manutFluxos');
+    if (internos.includes(rl)) {
+      ouvir(fs.collection(this.db, 'ativos'), (l) => { this._ativos = l; }, 'ativos');
+      ouvir(fs.collection(this.db, 'locais'), (l) => { this._locais = l; }, 'locais');
+      ouvir(fs.collection(this.db, 'verificacoes'), (l) => { this._verifs = l; }, 'verificacoes');
+      ouvir(fs.collection(this.db, 'ordens'), (l) => { this._ordens = l; }, 'ordens');
+      ouvir(fs.collection(this.db, 'equipes'), (l) => { this._equipes = l; }, 'equipes');
+    } else if (rl === 'campus') {
+      const campi = (Array.isArray(this.user.campi) && this.user.campi.length) ? this.user.campi : (this.user.campus ? [this.user.campus] : []);
+      porCampi('ativos', campi, (l) => { this._ativos = l; });
+      porCampi('locais', campi, (l) => { this._locais = l; });
+      porCampi('verificacoes', campi, (l) => { this._verifs = l; });
+      porCampi('ordens', campi, (l) => { this._ordens = l; });
+      porCampi('equipes', campi, (l) => { this._equipes = l; });
+    } else {
+      // Pessoa externa: os campi vêm dos vínculos ativos; os ativos são reassinados quando mudam.
+      let atual = null; let uns = [];
+      ouvir(fs.query(fs.collection(this.db, 'equipes'), fs.where('uid', '==', uid)), (l) => {
+        this._equipes = l;
+        const campi = l.filter(v => v.ativo !== false).map(v => v.campus).sort();
+        this.user = { ...this.user, campi };
+        if (campi.join() === atual) return;
+        atual = campi.join();
+        uns.forEach(fn => fn());
+        uns = [...porCampi('ativos', campi, (x) => { this._ativos = x; }), ...porCampi('locais', campi, (x) => { this._locais = x; }),
+          ...porCampi('verificacoes', campi, (x) => { this._verifs = x; }),
+          ...porCampi('ordens', campi, (x) => { this._ordens = x; })];
+      }, 'equipes');
+    }
+  }
+  // Campi que o usuário enxerga no módulo (null = todos).
+  campiManut() { return campiVisiveis(this.user); }
+
+  // Gravação + registro de auditoria no MESMO lote (atômico; as rules conferem o log).
+  async _loteComLog(montar, acao, alvo, detalhes = '') {
+    const fs = this._F;
+    const lote = fs.writeBatch(this.db);
+    montar(lote, (col, id) => fs.doc(this.db, col, id));
+    lote.set(fs.doc(fs.collection(this.db, 'logs')), {
+      ts: Date.now(), uid: this.user.uid, nome: this.user.nome || '', email: this.user.email || '',
+      acao: String(acao || '').slice(0, 120), alvo: String(alvo || '').slice(0, 160), detalhes: String(detalhes || '').slice(0, 1000),
+    });
+    await lote.commit();
+  }
+  _idNovo(prefixo) { return prefixo + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+
+  // --- Modelos de verificação ---------------------------------------------------
+  listModelos() { return this.user ? this._modelos : []; }
+  async salvarModelo(m, classesIds = null) {
+    const dados = normalizarModelo(m);
+    const agora = Date.now();
+    if (m.id) {
+      const atual = this._modelos.find(x => x.id === m.id);
+      if (!atual || atual.status !== 'rascunho') throw new Error('Só rascunhos podem ser editados — crie uma nova versão.');
+      await this._loteComLog((lote, doc) => { lote.update(doc('manutModelos', m.id), { ...dados, atualizadoEm: agora }); this._vincularClasses(lote, doc, atual.familia, classesIds, agora); },
+        'Modelo de verificação editado', m.id, dados.nome);
+      return m.id;
+    }
+    const familia = this._idNovo('m');
+    const id = `${familia}_v1`;
+    await this._loteComLog((lote, doc) => { this._vincularClasses(lote, doc, familia, classesIds, agora); lote.set(doc('manutModelos', id), {
+      ...dados, familia, versao: 1, status: 'rascunho', vigente: false,
+      autor: { uid: this.user.uid, nome: this.user.nome || '' }, criadoEm: agora, atualizadoEm: agora,
+    }); }, 'Modelo de verificação criado', id, dados.nome);
+    return id;
+  }
+  async publicarModelo(id) {
+    const m = this._modelos.find(x => x.id === id);
+    if (!m || m.status !== 'rascunho') throw new Error('Só rascunhos podem ser publicados.');
+    if (!(m.itens || []).length) throw new Error('Inclua ao menos um item de verificação antes de publicar.');
+    const agora = Date.now();
+    const anteriores = this._modelos.filter(x => x.familia === m.familia && x.vigente && x.id !== id);
+    await this._loteComLog((lote, doc) => {
+      lote.update(doc('manutModelos', id), { status: 'publicado', vigente: true, publicadoEm: agora, atualizadoEm: agora });
+      anteriores.forEach(a => lote.update(doc('manutModelos', a.id), { vigente: false, atualizadoEm: agora }));
+    }, 'Modelo de verificação publicado', id, `${m.nome} — v${m.versao}`);
+  }
+  async novaVersaoModelo(id) {
+    const m = this._modelos.find(x => x.id === id);
+    if (!m) throw new Error('Modelo não encontrado.');
+    const daFamilia = this._modelos.filter(x => x.familia === m.familia);
+    if (daFamilia.some(x => x.status === 'rascunho')) throw new Error('Já existe um rascunho deste modelo — edite-o ou exclua-o.');
+    const versao = Math.max(...daFamilia.map(x => x.versao || 1)) + 1;
+    const novoId = `${m.familia}_v${versao}`;
+    const agora = Date.now();
+    await this._loteComLog((lote, doc) => lote.set(doc('manutModelos', novoId), {
+      ...normalizarModelo(m), familia: m.familia, versao, status: 'rascunho', vigente: false,
+      autor: { uid: this.user.uid, nome: this.user.nome || '' }, criadoEm: agora, atualizadoEm: agora,
+    }), 'Nova versão de modelo (rascunho)', novoId, m.nome);
+    return novoId;
+  }
+  async arquivarModelo(id) {
+    const m = this._modelos.find(x => x.id === id);
+    if (!m || m.status !== 'publicado') throw new Error('Só modelos publicados podem ser arquivados.');
+    await this._loteComLog((lote, doc) => lote.update(doc('manutModelos', id), { status: 'arquivado', vigente: false, atualizadoEm: Date.now() }),
+      'Modelo de verificação arquivado', id, m.nome);
+  }
+  async excluirModelo(id) {
+    const m = this._modelos.find(x => x.id === id);
+    if (!m || m.status !== 'rascunho') throw new Error('Só rascunhos podem ser excluídos.');
+    await this._loteComLog((lote, doc) => lote.delete(doc('manutModelos', id)), 'Rascunho de modelo excluído', id, m.nome);
+  }
+
+  // --- Ativos ------------------------------------------------------------------------
+  // --- Classes de ativo (padrão da SENG) ---------------------------------------
+  listClasses() { return this.user ? this._classes : []; }
+  // Liga/desliga a família do modelo nas classes indicadas, no MESMO lote do modelo.
+  _vincularClasses(lote, doc, familia, ids, agora) {
+    if (!Array.isArray(ids)) return;
+    for (const c of this._classes) {
+      const tem = (c.modelos || []).includes(familia), deve = ids.includes(c.id);
+      if (tem === deve || !podeManterPadrao(this.user, c.disciplina || null)) continue;   // só as classes que a pessoa mantém
+      lote.update(doc('manutClasses', c.id), {
+        modelos: deve ? [...(c.modelos || []), familia] : c.modelos.filter(f => f !== familia), atualizadoEm: agora });
+    }
+  }
+  async salvarClasse(c) {
+    const dados = normalizarClasse(c);
+    const erro = validarClasse(dados, this._classes, c.id || null);
+    if (erro) throw new Error(erro);
+    const agora = Date.now();
+    if (c.id) {
+      await this._loteComLog((lote, doc) => lote.update(doc('manutClasses', c.id), { ...dados, atualizadoEm: agora }),
+        'Classe de ativo atualizada', c.id, `${dados.sigla} · ${dados.nome}`);
+      return c.id;
+    }
+    const id = this._idNovo('c');
+    await this._loteComLog((lote, doc) => lote.set(doc('manutClasses', id), { ...dados, criadoEm: agora, atualizadoEm: agora, criadoPor: this.user.uid }),
+      'Classe de ativo criada', id, `${dados.sigla} · ${dados.nome}`);
+    return id;
+  }
+  async excluirClasse(id) {
+    if (this._classes.some(x => x.pai === id)) throw new Error('A classe tem subclasses — exclua ou mova as subclasses primeiro.');
+    if (this._ativos.some(a => a.classe === id)) throw new Error('Há ativos cadastrados nesta classe — torne-a indisponível em vez de excluir.');
+    const c = this._classes.find(x => x.id === id);
+    await this._loteComLog((lote, doc) => lote.delete(doc('manutClasses', id)), 'Classe de ativo excluída', id, c ? c.nome : '');
+  }
+
+  // --- Fluxos de ordem de serviço (padrão da Chefia) ---------------------------
+  listFluxos() { return this.user ? this._fluxos : []; }
+  async salvarFluxo(f) {
+    const dados = normalizarFluxo(f);
+    const erro = validarFluxo(dados);
+    if (erro) throw new Error(erro);
+    const agora = Date.now();
+    if (f.id) {
+      const atual = this._fluxos.find(x => x.id === f.id);
+      if (!atual) throw new Error('Fluxo não encontrado.');
+      await this._loteComLog((lote, doc) => lote.update(doc('manutFluxos', f.id), { ...dados, situacao: atual.situacao, atualizadoEm: agora }),
+        'Fluxo de OS atualizado', f.id, dados.nome);
+      return f.id;
+    }
+    const id = this._idNovo('f');
+    await this._loteComLog((lote, doc) => lote.set(doc('manutFluxos', id), { ...dados, situacao: 'rascunho', criadoEm: agora, atualizadoEm: agora, criadoPor: this.user.uid }),
+      'Fluxo de OS criado', id, dados.nome);
+    return id;
+  }
+  async publicarFluxo(id) {
+    const f = this._fluxos.find(x => x.id === id);
+    if (!f) throw new Error('Fluxo não encontrado.');
+    const erro = validarFluxo(normalizarFluxo(f));
+    if (erro) throw new Error(erro);
+    const agora = Date.now();
+    const anteriores = this._fluxos.filter(x => x.tipoOS === f.tipoOS && x.situacao === 'vigente' && x.id !== id);
+    await this._loteComLog((lote, doc) => {
+      lote.update(doc('manutFluxos', id), { situacao: 'vigente', atualizadoEm: agora });
+      anteriores.forEach(a => lote.update(doc('manutFluxos', a.id), { situacao: 'arquivado', atualizadoEm: agora }));
+    }, 'Fluxo de OS tornado vigente', id, f.nome);
+  }
+  async arquivarFluxo(id) {
+    const f = this._fluxos.find(x => x.id === id);
+    if (!f) throw new Error('Fluxo não encontrado.');
+    await this._loteComLog((lote, doc) => lote.update(doc('manutFluxos', id), { situacao: 'arquivado', atualizadoEm: Date.now() }),
+      'Fluxo de OS arquivado', id, f.nome);
+  }
+  async excluirFluxo(id) {
+    const f = this._fluxos.find(x => x.id === id);
+    if (!f) return;
+    if (f.situacao === 'vigente') throw new Error('Fluxo vigente não pode ser excluído — arquive-o antes.');
+    await this._loteComLog((lote, doc) => lote.delete(doc('manutFluxos', id)), 'Fluxo de OS excluído', id, f.nome);
+  }
+
+  // --- Locais do campus (árvore livre) -----------------------------------------
+  listLocais() { return this.user ? this._locais : []; }
+  async salvarLocal(l) {
+    const dados = normalizarLocal(l);
+    const agora = Date.now();
+    if (l.id) {
+      const atual = this._locais.find(x => x.id === l.id);
+      if (!atual) throw new Error('Local não encontrado.');
+      dados.campus = atual.campus; // o local não muda de campus
+      const erro = validarLocal(dados, this._locais, l.id);
+      if (erro) throw new Error(erro);
+      const { campus: _c, ...semCampus } = dados;
+      await this._loteComLog((lote, doc) => lote.update(doc('locais', l.id), { ...semCampus, atualizadoEm: agora }),
+        'Local atualizado', l.id, `${atual.campus} · ${dados.nome}`);
+      return l.id;
+    }
+    const erro = validarLocal(dados, this._locais, null);
+    if (erro) throw new Error(erro);
+    const id = this._idNovo('l');
+    await this._loteComLog((lote, doc) => lote.set(doc('locais', id), { ...dados, criadoEm: agora, atualizadoEm: agora, criadoPor: this.user.uid }),
+      'Local cadastrado', id, `${dados.campus} · ${dados.nome}`);
+    return id;
+  }
+  async excluirLocal(id) {
+    const l = this._locais.find(x => x.id === id);
+    if (!l) return;
+    if (this._locais.some(x => x.pai === id)) throw new Error('Este local contém outros locais — exclua ou mova os de dentro primeiro.');
+    if (this._ativos.some(a => a.localId === id)) throw new Error('Há ativos neste local — mova-os antes de excluir.');
+    await this._loteComLog((lote, doc) => lote.delete(doc('locais', id)), 'Local excluído', id, `${l.campus} · ${l.nome}`);
+  }
+
+  // --- Ativos ------------------------------------------------------------------------
+  listAtivos() { return this.user ? this._ativos : []; }
+  async salvarAtivo(a) {
+    const dados = normalizarAtivo(a);
+    const agora = Date.now();
+    const atual = a.id ? this._ativos.find(x => x.id === a.id) : null;
+    if (a.id && !atual) throw new Error('Ativo não encontrado.');
+    if (atual) dados.campus = atual.campus; // o campus do ativo não muda
+    const classe = this._classes.find(c => c.id === dados.classe) || null;
+    if (dados.classe && !classe) throw new Error('Classe de ativo não encontrada.');
+    if (!dados.codigo && classe && dados.campus) dados.codigo = proximoCodigo(this._ativos, dados.campus, classe.sigla);
+    const erro = validarAtivo(dados, classe, this._ativos, a.id || null);
+    if (erro) throw new Error(erro);
+    // `desde` = quando o modelo foi associado (ou a data-base mudou): ciclos anteriores não contam como não realizados.
+    dados.planos = dados.planos.map(p => {
+      const ant = ((atual && atual.planos) || []).find(x => x.familia === p.familia && x.dataBase === p.dataBase);
+      return { ...p, desde: (ant && ant.desde) || agora };
+    });
+    if (atual) {
+      const { campus: _c, ...semCampus } = dados;
+      await this._loteComLog((lote, doc) => lote.update(doc('ativos', a.id), { ...semCampus, atualizadoEm: agora }),
+        'Ativo atualizado', a.id, `${dados.campus} · ${dados.codigo} · ${dados.nome}`);
+      return a.id;
+    }
+    const id = this._idNovo('a');
+    await this._loteComLog((lote, doc) => lote.set(doc('ativos', id), { ...dados, criadoEm: agora, atualizadoEm: agora, criadoPor: this.user.uid }),
+      'Ativo cadastrado', id, `${dados.campus} · ${dados.codigo} · ${dados.nome}`);
+    return id;
+  }
+  async excluirAtivo(id) {
+    const a = this._ativos.find(x => x.id === id);
+    if (this._ativos.some(x => x.pai === id)) throw new Error('Este ativo tem componentes vinculados — desvincule-os primeiro.');
+    await this._loteComLog((lote, doc) => lote.delete(doc('ativos', id)), 'Ativo excluído', id, a ? `${a.campus} · ${a.nome}` : '');
+  }
+
+  // --- Verificações (fase 2): agenda e execução dos checklists -------------------
+  // Início e conclusão vão em lote com o registro de auditoria; as respostas são
+  // gravadas item a item (rascunho contínuo), sem log por item.
+  listVerificacoes() { return this.user ? this._verifs : []; }
+  async iniciarVerificacao({ ativoId, familia, k, prevista, venceEm = null }) {
+    const ativo = this._ativos.find(a => a.id === ativoId);
+    if (!ativo) throw new Error('Ativo não encontrado.');
+    const modelo = this._modelos.find(m => m.familia === familia && m.vigente);
+    if (!modelo) throw new Error('O modelo de verificação não tem versão vigente.');
+    const id = idVerificacao(ativoId, familia, k);
+    if (this._verifs.some(v => v.id === id)) return id;   // já iniciada por outra pessoa: continua a mesma
+    const agora = Date.now();
+    await this._loteComLog((lote, doc) => lote.set(doc('verificacoes', id), {
+      campus: ativo.campus, ativoId, ativoNome: ativo.nome, ativoCodigo: ativo.codigo || '', classe: ativo.classe, localId: ativo.localId || null,
+      familia, modeloId: modelo.id, modeloNome: modelo.nome, k, prevista, venceEm, status: 'andamento', respostas: {}, obsGeral: '',
+      iniciadaEm: agora, iniciadaPor: { uid: this.user.uid, nome: this.user.nome || '', role: this.user.role }, atualizadoEm: agora,
+    }), 'Verificação iniciada', id, `${ativo.campus} · ${ativo.codigo || ativo.nome} · ${modelo.nome}`);
+    return id;
+  }
+  _verificacaoAberta(id) {
+    const v = this._verifs.find(x => x.id === id);
+    if (!v) throw new Error('Verificação não encontrada.');
+    if (v.status !== 'andamento') throw new Error('Verificação já concluída — não pode mais ser alterada.');
+    const modelo = this._modelos.find(m => m.id === v.modeloId);
+    if (!modelo) throw new Error('Modelo da verificação não encontrado.');
+    return { v, modelo };
+  }
+  async responderItem(id, itemId, resposta) {
+    const { modelo } = this._verificacaoAberta(id);
+    const item = modelo.itens.find(i => i.id === itemId);
+    if (!item) throw new Error('Item não encontrado no modelo.');
+    const fs = this._F;
+    await fs.updateDoc(fs.doc(this.db, 'verificacoes', id), {
+      [`respostas.${itemId}`]: { ...normalizarResposta(item, resposta), por: this.user.uid, em: Date.now() }, atualizadoEm: Date.now() });
+  }
+  async concluirVerificacao(id, obsGeral = '') {
+    const { v, modelo } = this._verificacaoAberta(id);
+    const faltas = faltasVerificacao(modelo, v.respostas);
+    if (faltas.length) throw new Error(`Faltam ${faltas.length} ponto(s) para concluir. ${faltas[0]}`);
+    const agora = Date.now();
+    const resumo = resumoVerificacao(modelo, v.respostas);
+    await this._loteComLog((lote, doc) => lote.update(doc('verificacoes', id), {
+      status: 'concluida', obsGeral: String(obsGeral || '').trim().slice(0, 1000), resumo, pendencias: naoConformidades(modelo, v.respostas),
+      concluidaEm: agora, concluidaPor: { uid: this.user.uid, nome: this.user.nome || '', role: this.user.role }, atualizadoEm: agora,
+    }), 'Verificação concluída', id, `${v.campus} · ${v.ativoCodigo || v.ativoNome} · ${resumo.naoConformes} não conformidade(s)`);
+  }
+  async descartarVerificacao(id) {
+    const { v } = this._verificacaoAberta(id);
+    const fotos = Object.values(v.respostas || {}).flatMap(r => r.fotos || []);
+    await this._loteComLog((lote, doc) => lote.delete(doc('verificacoes', id)), 'Verificação descartada', id, `${v.campus} · ${v.ativoCodigo || v.ativoNome}`);
+    for (const f of fotos) await this.removerFotoVerificacao(f.path);
+  }
+  // Fotos: verificacoes/{campus}/{id}/{arquivo} — as Storage Rules conferem o
+  // perfil (ou o vínculo da pessoa externa) e que a verificação está em andamento.
+  async uploadFotoVerificacao(id, campus, arquivo, nome = 'foto.jpg') {
+    const st = this._St;
+    const limpo = String(nome).replace(/[^\w.\-]+/g, '_').slice(-60);
+    const path = `verificacoes/${campus}/${id}/${Date.now()}_${limpo}`;
+    const ref = st.ref(this.storage, path);
+    await st.uploadBytesResumable(ref, arquivo, { contentType: arquivo.type || 'image/jpeg', customMetadata: { uid: this.user.uid } });
+    return { path, url: await st.getDownloadURL(ref), nome: limpo };
+  }
+  async removerFotoVerificacao(path) {
+    if (!path) return;
+    try { await this._St.deleteObject(this._St.ref(this.storage, path)); }
+    catch (e) { console.warn('removerFotoVerificacao', e); }
+  }
+  // Ciclos encerrados sem execução → registros permanentes "não realizada" (em
+  // lotes de 200, cada lote com o seu registro de auditoria).
+  async registrarNaoRealizadas() {
+    if (!this.user) return 0;
+    const perdidos = ciclosPerdidos(this._ativos, this._modelos, this._verifs);
+    const agora = Date.now();
+    for (let i = 0; i < perdidos.length; i += 200) {
+      const bloco = perdidos.slice(i, i + 200);
+      await this._loteComLog((lote, doc) => bloco.forEach(c => lote.set(doc('verificacoes', c.id), registroNaoRealizada(c, this.user, agora))),
+        'Verificações não realizadas registradas', `${bloco.length} ciclo(s)`, [...new Set(bloco.map(c => c.ativo.campus))].join(', '));
+    }
+    return perdidos.length;
+  }
+  async justificarNaoRealizada(id, texto) {
+    const v = this._verifs.find(x => x.id === id);
+    if (!v || v.status !== 'nao_realizada') throw new Error('Registro de verificação não realizada não encontrado.');
+    const justificativa = String(texto || '').trim().slice(0, 600);
+    await this._loteComLog((lote, doc) => lote.update(doc('verificacoes', id), {
+      justificativa, justificadaPor: { uid: this.user.uid, nome: this.user.nome || '', em: Date.now() }, atualizadoEm: Date.now() }),
+      'Verificação não realizada justificada', id, justificativa);
+  }
+  // --- Ordens de serviço (fase 3) -------------------------------------------------
+  // Abertura e transições em lote com o registro de auditoria; comentários e
+  // evidências gravam direto (ficam na linha do tempo da própria OS).
+  listOrdens() { return this.user ? this._ordens : []; }
+  _os(id) {
+    const os = this._ordens.find(o => o.id === id);
+    if (!os) throw new Error('Ordem de serviço não encontrada.');
+    return os;
+  }
+  async abrirOS(dadosBrutos, origem = null) {
+    const dados = normalizarOS(dadosBrutos);
+    const erro = validarOS(dados);
+    if (erro) throw new Error(erro);
+    const fluxo = this._fluxos.find(f => f.tipoOS === dados.tipoOS && f.situacao === 'vigente');
+    if (!fluxo) throw new Error('Não há fluxo vigente para este tipo de ordem de serviço. A Chefia da Engenharia define o fluxo em Padrões → Fluxos de OS.');
+    const ativo = dados.ativoId ? this._ativos.find(a => a.id === dados.ativoId && a.campus === dados.campus) : null;
+    if (dados.ativoId && !ativo) throw new Error('Ativo não encontrado neste campus.');
+    let pendencias = null;
+    if (origem && origem.tipo === 'verificacao') {
+      const v = this._verifs.find(x => x.id === origem.verificacaoId);
+      const p = v && (v.pendencias || []).find(x => x.itemId === origem.itemId);
+      if (!p || p.situacao !== 'aberta') throw new Error('A não conformidade já foi tratada.');
+      pendencias = v.pendencias;
+    }
+    // O número é o id do documento. Se outra pessoa abriu uma OS no mesmo instante,
+    // as rules recusam a regravação e a abertura tenta o número seguinte.
+    for (let salto = 0; salto < 5; salto++) {
+      const agora = Date.now();
+      const id = numeroOS(this._ordens, dados.campus, agora, salto);
+      try {
+        await this._loteComLog((lote, doc) => {
+          lote.set(doc('ordens', id), { numero: id, ...montarOS(dados, fluxo, ativo, this.user, agora, origem) });
+          if (pendencias) lote.update(doc('verificacoes', origem.verificacaoId), {
+            pendencias: pendencias.map(p => (p.itemId === origem.itemId ? { ...p, situacao: 'os', osId: id } : p)), atualizadoEm: agora });
+        }, 'Ordem de serviço aberta', id, `${dados.campus} · ${dados.titulo}`);
+        return id;
+      } catch (e) { if (e.code !== 'permission-denied' || salto === 4) throw e; }
+    }
+    return null;
+  }
+  async _transicaoOS(id, montarPatch, acao, detalhe = '') {
+    const os = this._os(id);
+    const patch = montarPatch(os);
+    await this._loteComLog((lote, doc) => lote.update(doc('ordens', id), patch), acao, id, detalhe);
+  }
+  async avancarOS(id, opcoes = {}) { const etapa = (etapaAtualOS(this._os(id)) || {}).nome || ''; await this._transicaoOS(id, (os) => avancarOS(os, this.user, opcoes), 'Etapa de OS concluída', etapa); }
+  async devolverOS(id, motivo) { await this._transicaoOS(id, (os) => devolverOS(os, this.user, motivo), 'OS devolvida à etapa anterior', motivo); }
+  async pausarOS(id, motivo) { await this._transicaoOS(id, (os) => pausarOS(os, this.user, motivo), 'OS pausada', motivo); }
+  async retomarOS(id, motivo = '') { await this._transicaoOS(id, (os) => retomarOS(os, this.user, motivo), 'OS retomada', motivo); }
+  async cancelarOS(id, motivo) { await this._transicaoOS(id, (os) => cancelarOS(os, this.user, motivo), 'OS cancelada', motivo); }
+  async comentarOS(id, texto) {
+    const fs = this._F;
+    await fs.updateDoc(fs.doc(this.db, 'ordens', id), comentarOS(this._os(id), this.user, texto));
+  }
+  async assumirConsultoriaOS(id) {
+    const pid = (this.profissionalDoUsuario() || {}).id || null;
+    await this._transicaoOS(id, (os) => assumirConsultoria(os, this.user, pid), 'Consultoria de OS assumida');
+  }
+  // Evidências: ordens/{campus}/{id}/{arquivo} (imagem ou PDF) — as Storage Rules
+  // conferem o perfil/vínculo e que a ordem está aberta.
+  async anexarEvidenciaOS(id, arquivo, nome = 'arquivo') {
+    const os = this._os(id);
+    const st = this._St; const fs = this._F;
+    const limpo = String(nome).replace(/[^\w.\-]+/g, '_').slice(-60);
+    const path = `ordens/${os.campus}/${id}/${Date.now()}_${limpo}`;
+    const ref = st.ref(this.storage, path);
+    await st.uploadBytesResumable(ref, arquivo, { contentType: arquivo.type || 'application/octet-stream', customMetadata: { uid: this.user.uid } });
+    const etapa = etapaAtualOS(os);
+    const ev = { path, url: await st.getDownloadURL(ref), nome: limpo, tipo: arquivo.type || '', etapaId: etapa ? etapa.id : '', etapaNome: etapa ? etapa.nome : '',
+      por: this.user.nome || '', porUid: this.user.uid, ts: Date.now() };
+    await fs.updateDoc(fs.doc(this.db, 'ordens', id), { evidencias: [...(this._os(id).evidencias || []), ev], atualizadoEm: Date.now() });
+    return ev;
+  }
+  async removerEvidenciaOS(id, path) {
+    const os = this._os(id);
+    const fs = this._F;
+    await fs.updateDoc(fs.doc(this.db, 'ordens', id), { evidencias: (os.evidencias || []).filter(e => e.path !== path), atualizadoEm: Date.now() });
+    try { await this._St.deleteObject(this._St.ref(this.storage, path)); } catch (e) { console.warn('removerEvidenciaOS', e); }
+  }
+  // Não conformidade que não vira OS: o gestor (ou a Chefia) dispensa, com motivo.
+  async dispensarPendencia(verificacaoId, itemId, motivo) {
+    const v = this._verifs.find(x => x.id === verificacaoId);
+    const p = v && (v.pendencias || []).find(x => x.itemId === itemId);
+    if (!p || p.situacao !== 'aberta') throw new Error('A não conformidade já foi tratada.');
+    const m = String(motivo || '').trim().slice(0, 600);
+    if (!m) throw new Error('Informe o motivo da dispensa.');
+    const agora = Date.now();
+    await this._loteComLog((lote, doc) => lote.update(doc('verificacoes', verificacaoId), {
+      pendencias: v.pendencias.map(x => (x.itemId === itemId ? { ...x, situacao: 'dispensada', motivo: m, por: { uid: this.user.uid, nome: this.user.nome || '', em: agora } } : x)), atualizadoEm: agora }),
+      'Não conformidade dispensada', verificacaoId, `${p.texto} — ${m}`);
+  }
+
+  // --- Empresas (id = CNPJ) -------------------------------------------------------------
+  listEmpresas() { return this.user ? this._empresas : []; }
+  async salvarEmpresa(e, campus) {
+    const dados = normalizarEmpresa(e);
+    const agora = Date.now();
+    const atual = this._empresas.find(x => x.id === dados.cnpj);
+    if (!atual) {
+      await this._loteComLog((lote, doc) => lote.set(doc('empresas', dados.cnpj), { ...dados, campi: campus ? [campus] : [], criadoEm: agora, atualizadoEm: agora }),
+        'Empresa de manutenção cadastrada', dados.cnpj, `${dados.nome}${campus ? ' · ' + campus : ''}`);
+      return dados.cnpj;
+    }
+    const jaVinculada = !campus || (atual.campi || []).includes(campus);
+    // Empresa de outro campus: o gestor só acrescenta o SEU campus (os demais dados ficam como estão).
+    const patch = jaVinculada ? { nome: dados.nome, contrato: dados.contrato, atualizadoEm: agora }
+      : { campi: [...(atual.campi || []), campus], atualizadoEm: agora };
+    await this._loteComLog((lote, doc) => lote.update(doc('empresas', dados.cnpj), patch),
+      jaVinculada ? 'Empresa de manutenção atualizada' : 'Empresa vinculada ao campus', dados.cnpj, `${atual.nome}${campus ? ' · ' + campus : ''}`);
+    return dados.cnpj;
+  }
+  async desvincularEmpresa(cnpj, campus) {
+    const atual = this._empresas.find(x => x.id === cnpj);
+    if (!atual) throw new Error('Empresa não encontrada.');
+    await this._loteComLog((lote, doc) => lote.update(doc('empresas', cnpj), { campi: (atual.campi || []).filter(c => c !== campus), atualizadoEm: Date.now() }),
+      'Empresa desvinculada do campus', cnpj, `${atual.nome} · ${campus}`);
+  }
+
+  // --- Equipes: vínculo pessoa externa × campus ---------------------------------------------
+  listEquipe() { return this.user ? this._equipes : []; }
+  async adicionarPessoa({ campus, empresaId, nome, email, role, senha }) {
+    const fs = this._F;
+    const agora = Date.now();
+    email = String(email || '').trim().toLowerCase();
+    if (!PAPEIS_EXTERNOS.includes(role)) throw new Error('Perfil inválido.');
+    if (this._equipes.some(v => v.campus === campus && (v.email || '').toLowerCase() === email))
+      throw new Error('Esta pessoa já tem acesso a este campus.');
+    // Já atende outro campus? (o gestor lê os perfis EXTERNOS — rules)
+    const snap = await fs.getDocs(fs.query(fs.collection(this.db, 'usuarios'), fs.where('email', '==', email), fs.where('role', 'in', PAPEIS_EXTERNOS)));
+    const perfil = snap.docs[0] ? { uid: snap.docs[0].id, ...snap.docs[0].data() } : null;
+    let uid = perfil ? perfil.uid : null;
+    if (perfil) {
+      if (perfil.role !== role) throw new Error(`Esta pessoa já está cadastrada como “${roleNome(perfil.role)}”. Use o mesmo perfil.`);
+      if (perfil.ativo === false) throw new Error('A conta desta pessoa está desativada. Procure a Seção de Engenharia.');
+    } else {
+      if (!senha || senha.length < 6) throw new Error('Defina uma senha inicial com ao menos 6 caracteres.');
+      if (!apiLigada()) throw new Error('A criação de credenciais exige a camada de API (Azure).');
+      uid = (await api.criarCredencial(email, senha, true)).uid;
+    }
+    const nomeFinal = perfil ? (perfil.nome || nome) : nome;
+    try {
+      await this._loteComLog((lote, doc) => {
+        if (!perfil) lote.set(doc('usuarios', uid), { nome: nomeFinal, email, role, ativo: true });
+        lote.set(doc('equipes', `${campus}_${uid}`), { campus, uid, nome: nomeFinal, email, role, empresaId, ativo: true, criadoEm: agora, criadoPor: this.user.uid });
+      }, 'Pessoa de empresa vinculada ao campus', email, `${campus} · ${role} · empresa ${empresaId}`);
+    } catch (e) {
+      if (!perfil && e && e.code === 'permission-denied')
+        throw new Error('Este e-mail já pertence a um usuário do Portal com outro perfil. Procure a Seção de Engenharia.');
+      throw e;
+    }
+    return { uid, jaExistia: !!perfil };
+  }
+  async removerVinculo(campus, uid) {
+    const v = this._equipes.find(x => x.campus === campus && x.uid === uid);
+    await this._loteComLog((lote, doc) => lote.delete(doc('equipes', `${campus}_${uid}`)),
+      'Vínculo de pessoa de empresa removido', v ? v.email : uid, campus);
   }
 
   listUsuarios() { return this._usuarios; }

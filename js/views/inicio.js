@@ -8,6 +8,7 @@ import { el, frag, fmtNum, badgeAusencia } from '../ui.js';
 import { CAMPI, ESPECIALIDADES, FASES_DEMANDA, campusNome } from '../config.js';
 import { ordenarFila, prioridade, cargaProfissionais, capacidadeSetorial, refIndividual, distribuicaoTempos } from '../calc.js';
 import { store } from '../store.js';
+import { consultoriasNaCarga } from '../manut.js';
 import { can } from '../auth.js';
 import { barrasH, linhasMensais, legenda, donut, boxplotV } from '../graficos.js';
 import { avatar } from '../avatar.js';
@@ -153,7 +154,7 @@ export function viewInicio() {
       .sort((a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt-BR', { sensitivity: 'base' }));
     if (profissionais.length) {
       const carga = cargaProfissionais(todas, s.getInternas(), profissionais, params,
-        typeof s.listChamados === 'function' ? s.listChamados() : [],
+        [...(typeof s.listChamados === 'function' ? s.listChamados() : []), ...(typeof s.listOrdens === 'function' ? consultoriasNaCarga(s.listOrdens()) : [])],
         typeof s.listTarefas === 'function' ? s.listTarefas() : []);
       const cards = profissionais.filter(p => p.ativo !== false || carga[p.id].total > 0).map(p => {
         const c2 = carga[p.id];

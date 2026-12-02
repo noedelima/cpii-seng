@@ -1,6 +1,6 @@
 rules_version = '2';
 // =============================================================================
-// Portal da Engenharia (cpii-seng) — Security Rules (Cloud Firestore) — v2.0
+// Portal da Engenharia (cpii-seng) — Security Rules (Cloud Firestore) — v3.0
 // Publicar com: firebase deploy --only firestore:rules --project cpii-seng
 //
 // v2.0 (ADR-004 — ENTRADA ÚNICA): chamado e demanda são FASES de um mesmo
@@ -469,19 +469,322 @@ service cloud.firestore {
       return !('matricula' in d) || d.matricula == null
           || (d.matricula is string && d.matricula.matches('[0-9]{4,12}'));
     }
+    // =========================================================================
+    // MÓDULO DE MANUTENÇÃO (v3.0 — ADR-005) — fase 1: cadastros
+    // Perfis EXTERNOS (empresas de manutenção): planejador e manutencao. O perfil
+    // externo sozinho não dá acesso a nada — o acesso vem do VÍNCULO com o campus
+    // (/equipes/{campus}_{uid}), que só o gestor daquele campus (Prefeito/DIAD =
+    // perfil campus) ou a Chefia grava.
+    // =========================================================================
+    function papelExterno(r) { return r in ['planejador', 'manutencao']; }
+    function isGestor() { return ativo() && role() == 'campus'; }
+    function meusCampi() { return perfil().get('campi', []).concat([perfil().get('campus', '')]); }
+    function vinculoDe(campusId) {
+      return /databases/$(database)/documents/equipes/$(campusId + '_' + request.auth.uid);
+    }
+    function isExternoDe(campusId) {
+      return ativo() && papelExterno(role())
+        && exists(vinculoDe(campusId))
+        && get(vinculoDe(campusId)).data.get('ativo', true) != false;
+    }
+
+    // ---------- modelos de verificação (checklists) — SENG mantém; todos os perfis leem
+    // Cada versão é um documento ({familia}_v{versao}); versão publicada é imutável
+    // (só muda vigente/status). Rascunho nunca é vigente.
+    // Padrões técnicos: Chefia/Admin, ou Engenharia DESTACADA para a disciplina
+    // (usuarios.padroes — só a Chefia e o Admin gravam esse campo).
+    function mantemPadrao(disc) {
+      return isChefe()
+        || (ativo() && role() == 'engenharia' && disc != null && disc in perfil().get('padroes', []));
+    }
+    function modeloValido(m) {
+      return m.nome is string && m.nome.size() > 0 && m.nome.size() <= 120
+        && m.familia is string && m.familia.size() > 0 && m.familia.size() <= 40
+        && m.versao is int && m.versao >= 1
+        && m.status in ['rascunho', 'publicado', 'arquivado']
+        && m.vigente is bool
+        && (!('tipoAtivo' in m) || m.tipoAtivo is string)
+        && m.periodicidade is map
+        && m.periodicidade.n is int && m.periodicidade.n >= 1 && m.periodicidade.n <= 120
+        && m.periodicidade.unidade in ['dia', 'mes', 'ano']
+        && m.itens is list && m.itens.size() <= 80
+        && (m.status != 'rascunho' || m.vigente == false)
+        && (m.status != 'arquivado' || m.vigente == false)
+        && (m.status != 'publicado' || m.itens.size() >= 1);
+    }
+    match /manutModelos/{id} {
+      allow read: if ativo();
+      allow create: if mantemPadrao(request.resource.data.get('disciplina', null)) && modeloValido(request.resource.data)
+        && request.resource.data.status == 'rascunho'
+        && id == request.resource.data.familia + '_v' + string(request.resource.data.versao);
+      allow update: if mantemPadrao(request.resource.data.get('disciplina', null)) && mantemPadrao(resource.data.get('disciplina', null))
+        && modeloValido(request.resource.data)
+        && request.resource.data.familia == resource.data.familia
+        && request.resource.data.versao == resource.data.versao
+        && ( resource.data.status == 'rascunho'
+          || ( request.resource.data.status != 'rascunho'
+               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['vigente', 'status', 'atualizadoEm']) ) );
+      allow delete: if mantemPadrao(resource.data.get('disciplina', null)) && resource.data.status == 'rascunho';
+    }
+
+    // ---------- ativos (estruturas, instalações e equipamentos) — por campus
+    function ativoValido(a) {
+      return a.campus is string && a.campus.size() > 0 && a.campus.size() <= 8
+        && a.nome is string && a.nome.size() > 0 && a.nome.size() <= 120
+        && a.classe is string && a.classe.size() > 0 && a.classe.size() <= 40
+        && a.situacao in ['operacao', 'manutencao', 'desativado']
+        && a.criticidade in ['baixa', 'media', 'alta']
+        && a.get('codigo', '') is string && a.get('codigo', '').size() <= 40
+        && (a.get('localId', null) == null || a.localId is string)
+        && (a.get('pai', null) == null || a.pai is string)
+        && a.get('obs', '') is string && a.get('obs', '').size() <= 2000
+        && a.get('ficha', {}) is map
+        && a.planos is list && a.planos.size() <= 12;
+    }
+    match /ativos/{id} {
+      allow read: if isInterno() || isApoio()
+        || (resource != null && (isCampusDe(resource.data.campus) || isExternoDe(resource.data.campus)));
+      allow create: if ativoValido(request.resource.data)
+        && (isChefe() || isCampusDe(request.resource.data.campus));
+      allow update: if ativoValido(request.resource.data)
+        && request.resource.data.campus == resource.data.campus
+        && request.resource.data.get('pai', null) != id
+        && (isChefe() || isCampusDe(resource.data.campus));
+      allow delete: if isChefe();
+    }
+
+    // ---------- classes de ativo (padrão da SENG) — todos os perfis leem.
+    // A classe define sigla, criticidade, campos da ficha e modelos aplicáveis.
+    function classeValida(c) {
+      return c.nome is string && c.nome.size() > 0 && c.nome.size() <= 120
+        && c.sigla is string && c.sigla.matches('^[A-Z0-9]{2,6}$')
+        && c.criticidade in ['baixa', 'media', 'alta']
+        && c.ativa is bool
+        && (c.get('pai', null) == null || c.pai is string)
+        && c.campos is list && c.campos.size() <= 30
+        && c.modelos is list && c.modelos.size() <= 30;
+    }
+    match /manutClasses/{id} {
+      allow read: if ativo();
+      allow create: if mantemPadrao(request.resource.data.get('disciplina', null)) && classeValida(request.resource.data);
+      allow update: if mantemPadrao(request.resource.data.get('disciplina', null)) && mantemPadrao(resource.data.get('disciplina', null))
+        && classeValida(request.resource.data)
+        && request.resource.data.get('pai', null) != id;
+      allow delete: if isChefe();
+    }
+
+    // ---------- fluxos de ordem de serviço (etapas, responsáveis e prazos) —
+    // só a Chefia mantém; todos os perfis leem. Fluxo vigente não é excluído.
+    function fluxoValido(f) {
+      return f.nome is string && f.nome.size() > 0 && f.nome.size() <= 120
+        && f.tipoOS in ['corretiva', 'preventiva', 'emergencial', 'melhoria']
+        && f.situacao in ['rascunho', 'vigente', 'arquivado']
+        && f.prazos is map
+        && f.etapas is list && f.etapas.size() <= 15
+        && (f.situacao != 'vigente' || f.etapas.size() >= 2);
+    }
+    match /manutFluxos/{id} {
+      allow read: if ativo();
+      allow create: if isChefe() && fluxoValido(request.resource.data)
+        && request.resource.data.situacao == 'rascunho';
+      allow update: if isChefe() && fluxoValido(request.resource.data);
+      allow delete: if isChefe() && resource.data.situacao != 'vigente';
+    }
+
+    // ---------- locais do campus (árvore de profundidade livre) — por campus
+    function localValido(l) {
+      return l.campus is string && l.campus.size() > 0 && l.campus.size() <= 8
+        && l.nome is string && l.nome.size() > 0 && l.nome.size() <= 120
+        && l.tipo in ['edificacao', 'bloco', 'pavimento', 'ala', 'ambiente', 'externa', 'outro']
+        && (l.get('pai', null) == null || l.pai is string)
+        && l.get('codigo', '') is string && l.get('codigo', '').size() <= 20
+        && l.get('obs', '') is string && l.get('obs', '').size() <= 600;
+    }
+    match /locais/{id} {
+      allow read: if isInterno() || isApoio()
+        || (resource != null && (isCampusDe(resource.data.campus) || isExternoDe(resource.data.campus)));
+      allow create: if localValido(request.resource.data)
+        && (isChefe() || isCampusDe(request.resource.data.campus));
+      allow update: if localValido(request.resource.data)
+        && request.resource.data.campus == resource.data.campus
+        && request.resource.data.get('pai', null) != id
+        && (isChefe() || isCampusDe(resource.data.campus));
+      allow delete: if isChefe() || isCampusDe(resource.data.campus);
+    }
+
+    // ---------- verificações (fase 2): execução de um modelo em um ativo, por
+    // ciclo da grade. Id determinístico (ativo_família_ciclo) = uma execução por
+    // ciclo. Executam: a pessoa externa VINCULADA ao campus, o gestor do campus e
+    // a Chefia. Concluída, fica imutável — só as pendências (não conformidades)
+    // seguem editáveis pelo gestor/Chefia/planejador (tratamento na fase 3).
+    function podeExecutar(campusId) {
+      return isChefe() || isCampusDe(campusId) || isExternoDe(campusId);
+    }
+    function verificacaoValida(v) {
+      return v.campus is string && v.campus.size() > 0 && v.campus.size() <= 8
+        && v.ativoId is string && v.familia is string && v.modeloId is string
+        && v.k is int && v.k >= 0
+        && v.prevista is number
+        && v.status in ['andamento', 'concluida', 'nao_realizada']
+        && v.respostas is map && v.respostas.size() <= 80
+        && v.get('obsGeral', '') is string && v.get('obsGeral', '').size() <= 1000;
+    }
+    match /verificacoes/{id} {
+      allow read: if isInterno() || isApoio()
+        || (resource != null && (isCampusDe(resource.data.campus) || isExternoDe(resource.data.campus)));
+      allow create: if verificacaoValida(request.resource.data)
+        // nasce em andamento; ou como "não realizada", só depois de o ciclo ter vencido
+        && ( request.resource.data.status == 'andamento'
+          || ( request.resource.data.status == 'nao_realizada'
+               && request.resource.data.venceEm is number
+               && request.resource.data.venceEm <= request.time.toMillis()
+               && request.resource.data.prevista < request.resource.data.venceEm ) )
+        && id == request.resource.data.ativoId + '_' + request.resource.data.familia + '_' + string(request.resource.data.k)
+        && request.resource.data.iniciadaPor.uid == request.auth.uid
+        && ( podeExecutar(request.resource.data.campus)
+          || (isEng() && request.resource.data.status == 'nao_realizada') )
+        && get(/databases/$(database)/documents/ativos/$(request.resource.data.ativoId)).data.campus == request.resource.data.campus;
+      allow update: if verificacaoValida(request.resource.data)
+        && ( ( resource.data.status == 'andamento'
+               && podeExecutar(resource.data.campus)
+               && request.resource.data.status != 'nao_realizada'
+               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+                    ['respostas', 'status', 'obsGeral', 'resumo', 'pendencias', 'concluidaEm', 'concluidaPor', 'atualizadoEm'])
+               && (request.resource.data.status != 'concluida' || request.resource.data.concluidaPor.uid == request.auth.uid) )
+          || ( resource.data.status == 'concluida'
+               && podeExecutar(resource.data.campus) && role() != 'manutencao'
+               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pendencias', 'atualizadoEm']) )
+          // "não realizada" é permanente: o gestor/Chefia só anota a justificativa
+          || ( resource.data.status == 'nao_realizada'
+               && (isChefe() || isCampusDe(resource.data.campus))
+               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['justificativa', 'justificadaPor', 'atualizadoEm']) ) );
+      allow delete: if resource.data.status == 'andamento' && podeExecutar(resource.data.campus);
+    }
+
+    // ---------- ordens de serviço (fase 3). O número é o id do documento. A OS
+    // nasce com a cópia das etapas do fluxo; quem conclui ou devolve a etapa é o
+    // responsável por ela — o gestor do campus (fiscal) atua em qualquer etapa que
+    // não seja da Engenharia, e a Chefia em todas. Abertura, campus, origem, fluxo
+    // e dados da solicitação são imutáveis; o histórico só cresce; encerrada ou
+    // cancelada, a OS não muda mais.
+    function osValida(o) {
+      return o.campus is string && o.campus.size() > 0 && o.campus.size() <= 8
+        && o.titulo is string && o.titulo.size() > 0 && o.titulo.size() <= 140
+        && o.tipoOS in ['corretiva', 'preventiva', 'emergencial', 'melhoria']
+        && o.prioridade in ['baixa', 'media', 'alta', 'critica']
+        && o.status in ['andamento', 'pausada', 'concluida', 'cancelada']
+        && o.etapas is list && o.etapas.size() >= 2 && o.etapas.size() <= 15
+        && o.etapaAtual is int && o.etapaAtual >= 0 && o.etapaAtual < o.etapas.size()
+        && o.historico is list && o.historico.size() >= 1 && o.historico.size() <= 400
+        && o.evidencias is list && o.evidencias.size() <= 60;
+    }
+    function conduzOS(o) {
+      let resp = o.etapas[o.etapaAtual].responsavel;
+      return isChefe()
+        || ( resp == 'engenharia' ? isEng()
+           : ( isCampusDe(o.campus)
+             || ( isExternoDe(o.campus) && (resp == 'manutencao' || (resp == 'planejador' && role() == 'planejador')) ) ) );
+    }
+    function osUpdateOk() {
+      let a = resource.data;
+      let d = request.resource.data;
+      let chaves = d.diff(a).affectedKeys();
+      let gestor = isChefe() || isCampusDe(a.campus);
+      let externo = !gestor && isExternoDe(a.campus);
+      return osValida(d)
+        && a.status in ['andamento', 'pausada']
+        && chaves.hasOnly(['etapas', 'etapaAtual', 'status', 'historico', 'evidencias', 'prioridade', 'prazoEm', 'encerradaEm', 'consultor', 'atualizadoEm'])
+        && (!chaves.hasAny(['consultor']) || isEng())
+        && d.historico.size() >= a.historico.size()
+        && d.historico[0] == a.historico[0]
+        && (!chaves.hasAny(['prioridade', 'prazoEm']) || gestor)
+        && ( chaves.hasAny(['etapas', 'etapaAtual'])
+             ? ( a.status == 'andamento' && d.status in ['andamento', 'concluida'] && conduzOS(a) )
+             : ( chaves.hasAny(['status'])
+                 ? ( gestor || (externo && role() == 'planejador' && d.status in ['andamento', 'pausada']) )
+                 : ( gestor || externo || isEng() ) ) );
+    }
+    match /ordens/{id} {
+      allow read: if isInterno() || isApoio()
+        || (resource != null && (isCampusDe(resource.data.campus) || isExternoDe(resource.data.campus)));
+      allow create: if osValida(request.resource.data)
+        && request.resource.data.status == 'andamento'
+        && request.resource.data.etapaAtual == 0
+        && request.resource.data.numero == id
+        && request.resource.data.abertaPor.uid == request.auth.uid
+        && ( isChefe() || isCampusDe(request.resource.data.campus)
+          || (isExternoDe(request.resource.data.campus) && role() == 'planejador') );
+      allow update: if osUpdateOk();
+      allow delete: if isAdmin();
+    }
+
+    // ---------- empresas de manutenção — id = CNPJ (unicidade). O gestor só
+    // acrescenta/retira os SEUS campi; edita os demais dados se a empresa atende
+    // algum campus seu.
+    function empresaValida(e) {
+      return e.nome is string && e.nome.size() > 0 && e.nome.size() <= 160
+        && e.cnpj is string && e.cnpj.matches('^[0-9]{14}$')
+        && e.campi is list && e.campi.size() <= 20
+        && (!('contrato' in e) || e.contrato == null || e.contrato is map);
+    }
+    match /empresas/{id} {
+      allow read: if ativo();
+      allow create: if empresaValida(request.resource.data) && id == request.resource.data.cnpj
+        && ( isChefe()
+          || (isGestor() && request.resource.data.campi.size() >= 1
+              && meusCampi().hasAll(request.resource.data.campi)) );
+      allow update: if empresaValida(request.resource.data)
+        && request.resource.data.cnpj == resource.data.cnpj
+        && ( isChefe()
+          || ( isGestor()
+               && meusCampi().hasAll(resource.data.campi.removeAll(request.resource.data.campi))
+               && meusCampi().hasAll(request.resource.data.campi.removeAll(resource.data.campi))
+               && ( resource.data.campi.hasAny(meusCampi())
+                 || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['campi', 'atualizadoEm']) ) ) );
+      allow delete: if isChefe();
+    }
+
+    // ---------- equipes: VÍNCULO pessoa externa × campus (é o que dá acesso)
+    match /equipes/{id} {
+      allow read: if isInterno() || isApoio()
+        || (resource != null && signedIn()
+            && (isCampusDe(resource.data.campus) || resource.data.uid == request.auth.uid));
+      allow create, update: if (isChefe() || isCampusDe(request.resource.data.campus))
+        && id == request.resource.data.campus + '_' + request.resource.data.uid
+        && request.resource.data.keys().hasOnly(['campus', 'uid', 'nome', 'email', 'role', 'empresaId',
+                                                  'ativo', 'criadoEm', 'atualizadoEm', 'criadoPor'])
+        && papelExterno(request.resource.data.role)
+        && request.resource.data.ativo is bool
+        && request.resource.data.nome is string && request.resource.data.nome.size() <= 80
+        && request.resource.data.empresaId is string && request.resource.data.empresaId.matches('^[0-9]{14}$')
+        // a pessoa precisa ter perfil EXTERNO com o mesmo papel (nunca um usuário interno)
+        && getAfter(/databases/$(database)/documents/usuarios/$(request.resource.data.uid)).data.role
+             == request.resource.data.role;
+      allow delete: if isChefe() || isCampusDe(resource.data.campus);
+    }
+
     // v2.0.2: o Chefe de Seção também gerencia usuários — exceto Administradores
     // (não cria/promove admin, não edita conta de admin) e sem alterar o próprio
     // perfil/situação. Exclusão continua só com o Admin.
+    // v3.0: o gestor do campus cria o PERFIL de pessoas externas (sem campi — o
+    // acesso vem do vínculo) e corrige o nome; lê os perfis externos (para
+    // localizar por e-mail quem já atende outro campus).
     function usuarioValido(d) {
-      return d.role in ['campus','engenharia','estagiario','administrativo','chefe','codir','admin']
+      return d.role in ['campus','engenharia','estagiario','administrativo','chefe','codir','admin','planejador','manutencao']
         && d.nome is string && d.nome.size() <= 80
-        && matriculaValida(d);
+        && matriculaValida(d)
+        && (!('padroes' in d) || (d.padroes is list && d.padroes.size() <= 8));
     }
     function isSoChefe() { return ativo() && role() == 'chefe'; }
     match /usuarios/{uid} {
-      allow read: if isChefe() || (signedIn() && request.auth.uid == uid);
+      allow read: if isChefe() || (signedIn() && request.auth.uid == uid)
+        || (resource != null && isGestor() && papelExterno(resource.data.role));
       allow create: if usuarioValido(request.resource.data)
-        && (isAdmin() || (isSoChefe() && request.resource.data.role != 'admin'));
+        && ( isAdmin()
+          || (isSoChefe() && request.resource.data.role != 'admin')
+          || ( isGestor() && papelExterno(request.resource.data.role)
+               && request.resource.data.keys().hasOnly(['nome', 'email', 'role', 'ativo'])
+               && request.resource.data.ativo == true ) );
       allow update: if usuarioValido(request.resource.data)
         && ( (isAdmin()
               && ( resource.data.role != 'admin'
@@ -491,7 +794,9 @@ service cloud.firestore {
               && resource.data.role != 'admin' && request.resource.data.role != 'admin'
               && (request.auth.uid != uid
                   || (request.resource.data.role == resource.data.role
-                      && request.resource.data.get('ativo', true) == resource.data.get('ativo', true)))) );
+                      && request.resource.data.get('ativo', true) == resource.data.get('ativo', true))))
+          || (isGestor() && papelExterno(resource.data.role)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nome'])) );
       allow delete: if isAdmin() && resource.data.role != 'admin';
     }
 

@@ -28,7 +28,7 @@ export function seedDemo() {
     { uid: 'u-admin',  email: 'admin@cp2.demo',      senha: 'cp2demo', nome: 'Administração do Sistema', role: 'admin', ativo: true },
     { uid: 'u-chefe',  email: 'chefia@cp2.demo',     senha: 'cp2demo', nome: 'Chefia da SENG',           role: 'chefe', ativo: true },
     { uid: 'u-codir',  email: 'codir@cp2.demo',      senha: 'cp2demo', nome: 'Representante do CODIR',   role: 'codir', ativo: true },
-    { uid: 'u-eng',    email: 'engenharia@cp2.demo', senha: 'cp2demo', nome: 'Beatriz Antunes',          role: 'engenharia', ativo: true },
+    { uid: 'u-eng',    email: 'engenharia@cp2.demo', senha: 'cp2demo', nome: 'Beatriz Antunes',          role: 'engenharia', ativo: true, padroes: ['Arquitetura', 'Civil', 'Elétrica', 'Mecânica', 'Segurança do Trabalho'] },
     { uid: 'u-csc2',   email: 'campus.sc2@cp2.demo', senha: 'cp2demo', nome: 'DIAD São Cristóvão II',    role: 'campus', campus: 'CSCII', ativo: true },
     { uid: 'u-ct2',    email: 'campus.t2@cp2.demo',  senha: 'cp2demo', nome: 'Prefeitura Tijuca II',     role: 'campus', campus: 'CTII', ativo: true },
   ];

@@ -18,6 +18,17 @@ import { viewAjuda } from './views/ajuda.js';
 
 import { viewChamadoNovo } from './views/chamado-novo.js';
 import { viewChamado } from './views/chamado.js';
+import { viewManutAtivos } from './views/manut-ativos.js';
+import { viewManutModelos } from './views/manut-modelos.js';
+import { viewManutEmpresas } from './views/manut-empresas.js';
+import { viewManutClasses } from './views/manut-classes.js';
+import { viewManutLocais } from './views/manut-locais.js';
+import { viewManutFluxos } from './views/manut-fluxos.js';
+import { viewManutVerificacoes } from './views/manut-verificacoes.js';
+import { viewManutVerificacao } from './views/manut-verificacao.js';
+import { viewManutOS } from './views/manut-os.js';
+import { viewManutOSDetalhe } from './views/manut-os-detalhe.js';
+import { viewManutPainel } from './views/manut-painel.js';
 
 const main = document.getElementById('app');
 const header = document.getElementById('cabecalho');
@@ -229,6 +240,18 @@ const rotas = [
   { re: /^#\/chamados(?:\?.*)?$/, view: viewChamadosHub, titulo: 'Chamados' },
   { re: /^#\/chamado-novo$/, view: viewChamadoNovo, titulo: 'Abrir chamado' },
   { re: /^#\/chamado\/([\w-]+)$/, view: viewChamado, titulo: (m) => `Chamado ${m[1]}` },
+  // Módulo de Manutenção (v3.0 — ADR-005)
+  { re: /^#\/manut\/ativos$/, view: viewManutAtivos, titulo: 'Ativos' },
+  { re: /^#\/manut\/modelos$/, view: viewManutModelos, titulo: 'Modelos de verificação' },
+  { re: /^#\/manut\/empresas$/, view: viewManutEmpresas, titulo: 'Empresas e equipes' },
+  { re: /^#\/manut\/locais$/, view: viewManutLocais, titulo: 'Locais do campus' },
+  { re: /^#\/manut\/classes$/, view: viewManutClasses, titulo: 'Classes de ativo' },
+  { re: /^#\/manut\/fluxos$/, view: viewManutFluxos, titulo: 'Fluxos de OS' },
+  { re: /^#\/manut\/verificacoes$/, view: viewManutVerificacoes, titulo: 'Verificações' },
+  { re: /^#\/manut\/verificacao\/([\w-]+)$/, view: viewManutVerificacao, titulo: 'Verificação' },
+  { re: /^#\/manut\/painel$/, view: viewManutPainel, titulo: 'Painel da manutenção' },
+  { re: /^#\/manut\/os$/, view: viewManutOS, titulo: 'Ordens de serviço' },
+  { re: /^#\/manut\/os\/([\w-]+)$/, view: viewManutOSDetalhe, titulo: (m) => `OS ${m[1]}` },
 ];
 
 const TITULO_BASE = `${APP.nome} — ${APP.orgao}`;

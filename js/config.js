@@ -8,7 +8,7 @@ export const APP = {
   orgao: 'Colégio Pedro II',
   setor: 'Seção de Engenharia — SENG/DECOF',
   portaria: 'Portaria nº 7503/REITORIA/CPII, de 24/11/2025',
-  versao: '2.1.0',
+  versao: '3.0.0',
 };
 
 // --- Parâmetros ajustáveis pelo Administrador (defaults) ---------------------
@@ -46,6 +46,12 @@ export const CAMPI = [
   { id: 'CTI',    nome: 'Tijuca I' },
   { id: 'CTII',   nome: 'Tijuca II' },
 ];
+// Campus fictício para ensaios — só existe FORA da produção (homologação, prévias
+// de PR e localhost/demonstração). A homologação grava no banco real: os testes
+// do módulo de Manutenção usam este campus para não misturar com dados dos campi.
+export const AMBIENTE_TESTE = typeof location !== 'undefined'
+  && (/^[a-z-]+-[0-9a-f]+-[a-z0-9]+\./.test(location.hostname) || ['localhost', '127.0.0.1'].includes(location.hostname));
+if (AMBIENTE_TESTE) CAMPI.push({ id: 'TST', nome: 'Teste (homologação)' });
 // Alias histórico: registros antigos gravados com a sigla CREIR (antes da
 // promoção a Campus Realengo III) resolvem para o nome novo.
 const ALIAS_CAMPUS = { CREIR: 'CREIII' };
@@ -297,6 +303,9 @@ export const ROLES = [
   { id: 'chefe',      nome: 'Chefe de Seção' },
   { id: 'codir',      nome: 'CODIR (aprovação e ajuste)' },
   { id: 'admin',      nome: 'Administrador' },
+  // v3.0 (ADR-005): perfis EXTERNOS — pessoas das empresas de manutenção.
+  { id: 'planejador', nome: 'Planejador (empresa de manutenção)' },
+  { id: 'manutencao', nome: 'Equipe de manutenção (empresa)' },
 ];
 export const roleNome = (id) => (ROLES.find(r => r.id === id) || {}).nome || id;
 

@@ -157,7 +157,7 @@ export function cargaProfissionais(demandas, internas, profissionais, params, ch
   for (const ch of chamados || []) {
     if (ch.status !== 'atendimento') continue;
     for (const pid of (ch.atendentes || [])) {
-      if (pid && mapa[pid]) mapa[pid].chamados.push({ id: ch.id, assunto: ch.assunto || ch.id });
+      if (pid && mapa[pid]) mapa[pid].chamados.push({ id: ch.id, assunto: ch.assunto || ch.id, os: !!ch.os });
     }
   }
   for (const d of demandas) {
