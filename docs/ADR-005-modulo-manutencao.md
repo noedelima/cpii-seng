@@ -115,3 +115,50 @@ O conteúdo inicial dos modelos parte do manual de Manutenção Predial do CPII 
 2. **Carga da equipe:** OS em análise da Engenharia conta para o profissional como um chamado de consultoria em atendimento (mesmo limite de referência).
 3. **Custos:** a OS não registra valores nesta versão. *(Alternativa: campos de custo estimado/realizado para medição do contrato.)*
 4. **Transparência pública:** nada do módulo é público nesta versão.
+
+---
+
+## Revisão 1 — 02/12/2026 (fase 1B)
+
+**Motivo.** No teste da fase 1 o cadastro se mostrou insuficiente: tipo de ativo fixo no código, local em texto livre e nenhum ambiente para a SENG manter os próprios padrões. A revisão partiu do estudo do `gem-platform` (árvore de locais, classes de ativo com modelos vinculados, agenda, execução item a item, OS com linha do tempo e fluxo por etapas), adaptado aos processos da SENG — sem copiar modelo de dados nem interface.
+
+**Decisões do Noé (02/12/2026).** (1) Hierarquia de locais de profundidade **livre**, pois varia entre os campi. (2) Classes de ativo: só a Engenharia cria e edita; o campus escolhe. (3) Sem importação por planilha na interface — cargas em lote, se necessárias, são feitas por script direto no banco, com registro em `logs`. (4) O módulo precisa de um ambiente completo de criação e edição dos **padrões** (classes de ativo, modelos de verificação e fluxos de OS).
+
+### O que muda em relação ao texto original
+
+| Tema | Antes (fase 1) | Agora (rev. 1) |
+|---|---|---|
+| Tipo de ativo | Lista fixa de 21 tipos no código | Coleção `manutClasses`, mantida pela Engenharia, em árvore livre (`pai`) |
+| Vínculo modelo × equipamento | Campo `tipoAtivo` no modelo | Lista `modelos[]` (famílias) na **classe** — a classe é mutável; o modelo publicado, não |
+| Ficha do ativo | Nome, local (texto), identificação, fabricante | Classe, código automático `CAMPUS-SIGLA-NNN`, local (nó da árvore) + complemento, ativo principal (`pai`), criticidade, fabricante, modelo, série, instalação, garantia e **ficha técnica** com os campos definidos pela classe |
+| Local | Texto livre | Coleção `locais` por campus, em árvore livre (edificação, bloco, pavimento, ala, ambiente, área externa, outro) |
+| Situação do ativo | ativo / inativo | em operação / em manutenção / desativado |
+| Item de verificação | Texto, tipo de resposta, unidade, foto | + grupo, orientação, lista de opções, **faixa admissível** (mín./máx.) e "não conformidade gera OS" |
+| Fluxo de OS | Previsto para a fase 3 | Coleção `manutFluxos` já editável pela Chefia: um fluxo **vigente por tipo de OS**, etapas (ação, responsável, prazo em dias, opcional, exige evidência) e prazo total por prioridade |
+
+### Coleções (rev. 1)
+
+- `manutClasses/{id}` — `nome, sigla (2–6, única), disciplina, pai, criticidade, descricao, ativa, campos[{id, rotulo, tipo: texto|numero|data|escolha, unidade, opcoes[], obrigatorio}], modelos[familia]`. Leitura: todo usuário ativo. Escrita: Engenharia/Chefia/Admin. Exclusão: Chefia/Admin (o cliente recusa se houver subclasse ou ativo).
+- `manutFluxos/{id}` — `nome, tipoOS: corretiva|preventiva|emergencial|melhoria, descricao, situacao: rascunho|vigente|arquivado, prazos{baixa, media, alta, critica}, etapas[{id, nome, acao: triagem|planejamento|aprovacao|consultoria|execucao|validacao|encerramento, responsavel: gestor|planejador|manutencao|engenharia, prazoDias, opcional, exigeEvidencia}]`. Escrita: Chefia/Admin. Regras do domínio: ao menos duas etapas, uma execução obrigatória, encerramento por último; consultoria é sempre da Engenharia. **A OS copiará as etapas no momento da abertura** (fase 3), de modo que editar o fluxo não altera ordens em andamento — por isso o fluxo não é versionado.
+- `locais/{id}` — `campus, nome, tipo, codigo, pai, obs`. Mesma visibilidade dos ativos; escrita e exclusão pelo gestor do campus ou Chefia.
+- `ativos/{id}` — `campus, nome, classe, codigo, localId, localDetalhe, pai, criticidade, situacao, identificacao, fabricante, modelo, serie, instaladoEm, garantiaAte, obs, ficha{campoId: valor}, planos[{familia, dataBase}]`.
+- `manutModelos` — `tipoAtivo` deixa de existir; itens ganham `grupo, ajuda, min, max, opcoes[], geraOS`.
+
+### Telas
+
+Menu **Manutenção** (cadastros do campus): Ativos · Locais do campus · Empresas e equipes. Menu **Padrões de manutenção**: Classes de ativo · Modelos de verificação · Fluxos de OS (este último visível à SENG e aos gestores; edição só pela Chefia).
+
+Ao cadastrar um ativo, o gestor escolhe a classe e o Portal já traz a criticidade padrão, os campos da ficha e os modelos sugeridos — restando informar a data-base de cada um (ou remover a sugestão).
+
+### Fases revistas
+
+1. Fundação — perfis externos, empresas e equipes (**feita**).
+1B. Padrões e cadastros — classes, modelos, fluxos, locais e ficha do ativo (**em homologação desde 02/12/2026**).
+2. Verificações — agenda (atrasadas / hoje / próximas) por campus e por empresa, execução item a item no celular com rascunho, foto e faixa admissível, e registro das não conformidades.
+3. Ordens de serviço — abertura pelo gestor, pelo planejador ou a partir de não conformidade; etapas copiadas do fluxo vigente; linha do tempo, evidências e prazos.
+4. Consultoria da Engenharia (etapa do fluxo), carga da equipe e painéis.
+5. Transição da categoria de chamado e Ajuda.
+
+### Fora do escopo (avaliado no estudo e descartado)
+
+Multi-inquilino e planos comerciais; contratos e medições; preventiva por medidor ou por condição; modo offline com sincronização; assinatura com certificado; importação por planilha na interface.
