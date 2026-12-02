@@ -15,7 +15,7 @@ import {
 let rasc = { id: null, obs: '', motivo: '', comentario: '', painel: null };
 let enviando = false;
 
-const TIPO_EVENTO = { abertura: 'Abertura', etapa: 'Etapa', devolucao: 'Devolução', pausa: 'Pausa', retomada: 'Retomada', cancelamento: 'Cancelamento', encerramento: 'Encerramento', comentario: 'Comentário' };
+const TIPO_EVENTO = { abertura: 'Abertura', etapa: 'Etapa', devolucao: 'Devolução', pausa: 'Pausa', retomada: 'Retomada', cancelamento: 'Cancelamento', encerramento: 'Encerramento', comentario: 'Comentário', consultoria: 'Consultoria' };
 
 async function reduzirImagem(arquivo, lado = 1600, qualidade = 0.8) {
   if (!/^image\//.test(arquivo.type || '')) return arquivo;
@@ -73,6 +73,12 @@ export function viewManutOSDetalhe(rerender, id) {
   // --- Ação do momento ---
   const acoes = [];
   if (os.status === 'andamento' && etapa) {
+    if (etapa.acao === 'consultoria') {
+      const eng = ['engenharia', 'chefe', 'admin'].includes(user.role);
+      acoes.push(el('p', {}, os.consultor ? `Consultoria com: ${os.consultor.nome}. ` : 'Consultoria ainda não assumida por um profissional da Engenharia. ',
+        eng && (!os.consultor || os.consultor.uid !== user.uid) ? el('button', { class: 'btn ghost sm', type: 'button',
+          onclick: () => executar(() => s.assumirConsultoriaOS(os.id), 'Consultoria assumida.') }, os.consultor ? 'Assumir no lugar' : 'Assumir consultoria') : null));
+    }
     if (conduz) {
       const opc = proximaOpcionalOS(os);
       const temEvidencia = (os.evidencias || []).some(x => x.etapaId === etapa.id);

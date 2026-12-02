@@ -5,6 +5,7 @@ import { el, frag, campo, select, toast, confirmar, fmtDataHora, debounce } from
 import { ROLES, CAMPI, roleNome, campusNome } from '../config.js';
 import { store } from '../store.js';
 import { can } from '../auth.js';
+import { DISCIPLINAS } from '../manut.js';
 
 let filtroLog = '';
 let abaAtual = null;
@@ -139,6 +140,10 @@ function secaoUsuarios(s, user, rerender) {
       const ck = el('input', { type: 'checkbox', value: c.id, ...(campiAtuais.includes(c.id) ? { checked: true } : {}) });
       return el('label', { class: 'chip-check' }, ck, ' ' + c.nome);
     });
+    const padroesChecks = DISCIPLINAS.map(d => {
+      const ck = el('input', { type: 'checkbox', value: d, ...((u.padroes || []).includes(d) ? { checked: true } : {}) });
+      return el('label', { class: 'chip-check' }, ck, ' ' + d);
+    });
     const ckAtivo = el('input', { type: 'checkbox', ...((u.ativo ?? true) ? { checked: true } : {}), ...((travaAdmin || travaProprio) ? { disabled: true } : {}) });
     const inSenha = !u.uid ? el('input', { type: 'text', value: '', minlength: 6, maxlength: 40, required: true, placeholder: 'Mínimo 6 caracteres' }) : null;
 
@@ -163,6 +168,7 @@ function secaoUsuarios(s, user, rerender) {
             role: papel,
             campi: papel === 'campus' ? campiSel : [],
             campus: papel === 'campus' ? (campiSel[0] || null) : null,
+            padroes: papel === 'engenharia' ? padroesChecks.map(l => l.querySelector('input')).filter(c => c.checked).map(c => c.value) : [],
             ativo: travaAdmin ? true : (travaProprio ? (u.ativo ?? true) : ckAtivo.checked),
             ...(inSenha ? { senha: inSenha.value } : {}),
           });
@@ -173,6 +179,7 @@ function secaoUsuarios(s, user, rerender) {
         el('div', { class: 'form-linha' }, campo('Nome *', inNome), campo('E-mail *', inEmail, 'Se for da Engenharia, use o mesmo e-mail do cadastro de profissionais — o vínculo é automático.')),
         campo(u.uid ? 'Matrícula' : 'Matrícula *', inMatricula, 'Identificador principal — a mesma matrícula do SUAP. Será o login quando a autenticação migrar para a rede institucional.'),
         el('div', { class: 'form-linha' }, campo('Perfil *', selRole, 'Campus: solicita. Engenharia: trata. Estagiário/Administrativo: apoio interno da SENG. Chefe: gerencia. CODIR: aprova e ajusta prioridade. Administrador: tudo.'), campo('Campi (perfil Campus)', el('div', { class: 'chips' }, campiChecks), 'Marque um ou mais — vale só para o perfil Campus; o cadastrador atua nos campi marcados.')),
+        campo('Padrões de manutenção (perfil Engenharia)', el('div', { class: 'chips' }, padroesChecks), 'Disciplinas em que a pessoa cria e mantém classes de ativo e modelos de verificação. Vale só para o perfil Engenharia; a Chefia e o Administrador mantêm todas. A mudança vale no próximo acesso da pessoa.'),
         inSenha ? campo('Senha inicial *', inSenha, 'A pessoa troca depois em "Minha conta".') : null,
         el('label', { class: 'chip-check' }, ckAtivo, ' Ativo'),
         el('div', { class: 'form-acoes' },

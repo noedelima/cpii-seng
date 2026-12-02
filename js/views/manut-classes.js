@@ -9,7 +9,7 @@ import { el, frag, campo, select, toast, confirmar, debounce } from '../ui.js';
 import { store } from '../store.js';
 import {
   DISCIPLINAS, CRITICIDADES, criticidadeNome, TIPOS_CAMPO, emArvore, opcoesArvore, descendentes, caminho,
-  rotuloPeriodicidade, podeVerManut, podeEditarClasses, normalizarClasse, validarClasse, novoIdItem,
+  rotuloPeriodicidade, podeVerManut, podeEditarClasses, podeManterPadrao, disciplinasPadroes, normalizarClasse, validarClasse, novoIdItem,
 } from '../manut.js';
 
 let filtro = { disciplina: '', busca: '', inativas: false };
@@ -41,7 +41,8 @@ export function viewManutClasses(rerender) {
 
   const linhas = linhasArvore.map(c => {
     const ms = (c.modelos || []).map(vigente).filter(Boolean);
-    return el('tr', edita ? { onclick: () => { rasc = structuredClone(todas.find(x => x.id === c.id)); rerender(); } } : { class: 'sem-clique' },
+    const mantem = edita && podeManterPadrao(user, c.disciplina);   // só a disciplina para a qual a pessoa foi destacada
+    return el('tr', mantem ? { onclick: () => { rasc = structuredClone(todas.find(x => x.id === c.id)); rerender(); } } : { class: 'sem-clique' },
       el('td', { class: `objeto nv-${filtrando ? 0 : Math.min(c.nivel, 6)}` },
         el('strong', {}, c.nome), ' ', el('span', { class: 'sub mono' }, c.sigla),
         filtrando && c.pai ? el('span', { class: 'sub' }, caminho(todas, c.pai)) : null),
@@ -55,7 +56,7 @@ export function viewManutClasses(rerender) {
         : el('span', { class: 'sub' }, 'Nenhum')),
       el('td', { class: 'num' }, String(usos(c.id))),
       edita ? el('td', {}, c.ativa === false ? el('span', { class: 'badge st-suspenso' }, 'Inativa') : el('span', { class: 'badge st-atendimento' }, 'Ativa')) : null,
-      edita ? el('td', {}, el('div', { class: 'acoes-linha' },
+      edita ? el('td', {}, !mantem ? null : el('div', { class: 'acoes-linha' },
         el('button', { class: 'btn ghost sm', type: 'button', title: 'Criar uma subclasse dentro desta', onclick: (e) => { e.stopPropagation(); rasc = classeVazia(c.id, c); rerender(); } }, '+ Subclasse'),
         el('button', { class: 'btn ghost sm', type: 'button', onclick: (e) => { e.stopPropagation(); rasc = structuredClone(todas.find(x => x.id === c.id)); rerender(); } }, 'Editar'))) : null);
   });
@@ -94,7 +95,10 @@ function formClasse(s, user, rerender, todas, modelos) {
   const inNome = el('input', { type: 'text', maxlength: 120, required: true, value: c.nome || '', placeholder: 'Ex.: Quadro / painel elétrico', oninput: set('nome') });
   const inSigla = el('input', { type: 'text', maxlength: 6, required: true, class: 'mono', value: c.sigla || '', placeholder: 'Ex.: QD', oninput: (e) => { c.sigla = e.target.value.toUpperCase(); } });
   const selPai = select(opcoesPai, { value: c.pai || '', placeholder: 'Nenhuma (classe de primeiro nível)', onchange: (e) => { c.pai = e.target.value || null; } });
-  const selDisc = select(DISCIPLINAS, { value: c.disciplina || '', placeholder: 'Sem disciplina específica', onchange: (e) => { c.disciplina = e.target.value || null; } });
+  const chefia = ['chefe', 'admin'].includes(user.role);
+  const minhasDisc = disciplinasPadroes(user);
+  if (!chefia && !c.disciplina && minhasDisc.length === 1) c.disciplina = minhasDisc[0];
+  const selDisc = select(minhasDisc, { value: c.disciplina || '', placeholder: chefia ? 'Sem disciplina específica' : 'Selecione a disciplina…', 'aria-label': 'Disciplina responsável', onchange: (e) => { c.disciplina = e.target.value || null; } });
   const selCrit = select(CRITICIDADES, { value: c.criticidade || 'media', placeholder: null, onchange: set('criticidade') });
   const txDesc = el('textarea', { rows: 2, maxlength: 600, placeholder: 'O que entra nesta classe (opcional)', oninput: set('descricao') });
   txDesc.value = c.descricao || '';

@@ -8,6 +8,7 @@ import { CATEGORIAS_CHAMADO, STATUS_CHAMADO_ABERTO, slaChamado, PARAMS_DEFAULT, 
 import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS,
   idVerificacao, normalizarResposta, faltasVerificacao, resumoVerificacao, naoConformidades, ciclosPerdidos, registroNaoRealizada,
   normalizarOS, validarOS, montarOS, numeroOS, etapaAtualOS, avancarOS, devolverOS, pausarOS, retomarOS, cancelarOS, comentarOS,
+  podeManterPadrao, assumirConsultoria,
   normalizarClasse, validarClasse, normalizarFluxo, validarFluxo, normalizarLocal, validarLocal, validarAtivo, proximoCodigo } from './manut.js';
 import { calcularTransparencia } from './calc.js';
 
@@ -828,7 +829,7 @@ export class FirebaseProvider {
     if (!Array.isArray(ids)) return;
     for (const c of this._classes) {
       const tem = (c.modelos || []).includes(familia), deve = ids.includes(c.id);
-      if (tem === deve) continue;
+      if (tem === deve || !podeManterPadrao(this.user, c.disciplina || null)) continue;   // só as classes que a pessoa mantém
       lote.update(doc('manutClasses', c.id), {
         modelos: deve ? [...(c.modelos || []), familia] : c.modelos.filter(f => f !== familia), atualizadoEm: agora });
     }
@@ -1106,6 +1107,10 @@ export class FirebaseProvider {
   async comentarOS(id, texto) {
     const fs = this._F;
     await fs.updateDoc(fs.doc(this.db, 'ordens', id), comentarOS(this._os(id), this.user, texto));
+  }
+  async assumirConsultoriaOS(id) {
+    const pid = (this.profissionalDoUsuario() || {}).id || null;
+    await this._transicaoOS(id, (os) => assumirConsultoria(os, this.user, pid), 'Consultoria de OS assumida');
   }
   // Evidências: ordens/{campus}/{id}/{arquivo} (imagem ou PDF) — as Storage Rules
   // conferem o perfil/vínculo e que a ordem está aberta.

@@ -491,6 +491,12 @@ service cloud.firestore {
     // ---------- modelos de verificação (checklists) — SENG mantém; todos os perfis leem
     // Cada versão é um documento ({familia}_v{versao}); versão publicada é imutável
     // (só muda vigente/status). Rascunho nunca é vigente.
+    // Padrões técnicos: Chefia/Admin, ou Engenharia DESTACADA para a disciplina
+    // (usuarios.padroes — só a Chefia e o Admin gravam esse campo).
+    function mantemPadrao(disc) {
+      return isChefe()
+        || (ativo() && role() == 'engenharia' && disc != null && disc in perfil().get('padroes', []));
+    }
     function modeloValido(m) {
       return m.nome is string && m.nome.size() > 0 && m.nome.size() <= 120
         && m.familia is string && m.familia.size() > 0 && m.familia.size() <= 40
@@ -508,16 +514,17 @@ service cloud.firestore {
     }
     match /manutModelos/{id} {
       allow read: if ativo();
-      allow create: if isEng() && modeloValido(request.resource.data)
+      allow create: if mantemPadrao(request.resource.data.get('disciplina', null)) && modeloValido(request.resource.data)
         && request.resource.data.status == 'rascunho'
         && id == request.resource.data.familia + '_v' + string(request.resource.data.versao);
-      allow update: if isEng() && modeloValido(request.resource.data)
+      allow update: if mantemPadrao(request.resource.data.get('disciplina', null)) && mantemPadrao(resource.data.get('disciplina', null))
+        && modeloValido(request.resource.data)
         && request.resource.data.familia == resource.data.familia
         && request.resource.data.versao == resource.data.versao
         && ( resource.data.status == 'rascunho'
           || ( request.resource.data.status != 'rascunho'
                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['vigente', 'status', 'atualizadoEm']) ) );
-      allow delete: if isEng() && resource.data.status == 'rascunho';
+      allow delete: if mantemPadrao(resource.data.get('disciplina', null)) && resource.data.status == 'rascunho';
     }
 
     // ---------- ativos (estruturas, instalações e equipamentos) — por campus
@@ -559,8 +566,9 @@ service cloud.firestore {
     }
     match /manutClasses/{id} {
       allow read: if ativo();
-      allow create: if isEng() && classeValida(request.resource.data);
-      allow update: if isEng() && classeValida(request.resource.data)
+      allow create: if mantemPadrao(request.resource.data.get('disciplina', null)) && classeValida(request.resource.data);
+      allow update: if mantemPadrao(request.resource.data.get('disciplina', null)) && mantemPadrao(resource.data.get('disciplina', null))
+        && classeValida(request.resource.data)
         && request.resource.data.get('pai', null) != id;
       allow delete: if isChefe();
     }
@@ -685,7 +693,8 @@ service cloud.firestore {
       let externo = !gestor && isExternoDe(a.campus);
       return osValida(d)
         && a.status in ['andamento', 'pausada']
-        && chaves.hasOnly(['etapas', 'etapaAtual', 'status', 'historico', 'evidencias', 'prioridade', 'prazoEm', 'encerradaEm', 'atualizadoEm'])
+        && chaves.hasOnly(['etapas', 'etapaAtual', 'status', 'historico', 'evidencias', 'prioridade', 'prazoEm', 'encerradaEm', 'consultor', 'atualizadoEm'])
+        && (!chaves.hasAny(['consultor']) || isEng())
         && d.historico.size() >= a.historico.size()
         && d.historico[0] == a.historico[0]
         && (!chaves.hasAny(['prioridade', 'prazoEm']) || gestor)
@@ -763,7 +772,8 @@ service cloud.firestore {
     function usuarioValido(d) {
       return d.role in ['campus','engenharia','estagiario','administrativo','chefe','codir','admin','planejador','manutencao']
         && d.nome is string && d.nome.size() <= 80
-        && matriculaValida(d);
+        && matriculaValida(d)
+        && (!('padroes' in d) || (d.padroes is list && d.padroes.size() <= 8));
     }
     function isSoChefe() { return ativo() && role() == 'chefe'; }
     match /usuarios/{uid} {

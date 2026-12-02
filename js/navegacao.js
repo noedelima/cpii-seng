@@ -9,7 +9,7 @@
 // não muda.
 // =============================================================================
 import { can } from './auth.js';
-import { podeVerManut, podeVerEmpresas } from './manut.js';
+import { podeVerManut, podeVerEmpresas, podeVerPainel } from './manut.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -52,6 +52,7 @@ export const ICONES = {
   ativos: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4',
   modelos: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4',
   confere: 'M9.5 15.5l1.8 1.8 3.4-3.6',
+  painel: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z',
   os: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z',
   locais: 'M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z',
   locaisMiolo: 'M15 11a3 3 0 11-6 0 3 3 0 016 0z',
@@ -82,6 +83,7 @@ export const NAVEGACAO = [
   {
     titulo: 'Manutenção',
     itens: [
+      { href: '#/manut/painel', label: 'Painel', d: ICONES.painel, ver: podeVerPainel },
       { href: '#/manut/verificacoes', label: 'Verificações', d: ICONES.agenda, d2: ICONES.confere, prefixos: ['#/manut/verificacao/'], ver: podeVerManut },
       { href: '#/manut/os', label: 'Ordens de serviço', d: ICONES.os, prefixos: ['#/manut/os/'], ver: podeVerManut },
       { href: '#/manut/ativos', label: 'Ativos', d: ICONES.ativos, ver: podeVerManut },

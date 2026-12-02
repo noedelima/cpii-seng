@@ -9,7 +9,7 @@ import { el, frag, campo, select, toast, confirmar, fmtData, debounce } from '..
 import { store } from '../store.js';
 import {
   DISCIPLINAS, TIPOS_RESPOSTA, respostaNome, UNIDADES_PERIODO, rotuloPeriodicidade, rotuloFaixa, opcoesArvore,
-  podeVerManut, podeEditarModelos, situacaoModelo, normalizarModelo, validarModelo, novoIdItem,
+  podeVerManut, podeEditarModelos, podeManterPadrao, disciplinasPadroes, situacaoModelo, normalizarModelo, validarModelo, novoIdItem,
 } from '../manut.js';
 
 let filtro = { classe: '', disciplina: '', situacao: 'vigentes', busca: '' };
@@ -57,12 +57,13 @@ export function viewManutModelos(rerender) {
   const linhas = lista.map(m => {
     const st = situacaoModelo(m).id;
     const cs = classesDe(m.familia);
+    const mantem = edita && podeManterPadrao(user, m.disciplina);
     const acoes = [el('button', { class: 'btn ghost sm', type: 'button', onclick: (e) => { e.stopPropagation(); aberto = aberto === m.id ? null : m.id; rerender(); } }, aberto === m.id ? 'Fechar' : 'Ver')];
-    if (edita && st === 'rascunho') {
+    if (mantem && st === 'rascunho') {
       acoes.push(el('button', { class: 'btn ghost sm', type: 'button', onclick: (e) => { e.stopPropagation(); editar(m); } }, 'Editar'));
       acoes.push(el('button', { class: 'btn primario sm', type: 'button', onclick: (e) => { e.stopPropagation(); publicar(s, m, todos); } }, 'Publicar'));
     }
-    if (edita && st === 'vigente')
+    if (mantem && st === 'vigente')
       acoes.push(el('button', { class: 'btn ghost sm', type: 'button', onclick: (e) => { e.stopPropagation(); novaVersao(s, m, rerender, classesDe); } }, 'Nova versão'));
     return el('tr', { onclick: () => { aberto = aberto === m.id ? null : m.id; rerender(); } },
       el('td', { class: 'objeto' }, el('strong', {}, m.nome),
@@ -96,7 +97,7 @@ export function viewManutModelos(rerender) {
           el('th', { class: 'num' }, 'Itens'), el('th', { class: 'num' }, 'Versão'), el('th', {}, 'Situação'), el('th', {}, ''))),
         el('tbody', {}, linhas.length ? linhas
           : el('tr', {}, el('td', { colspan: 7, class: 'vazio' }, todos.length ? 'Nenhum modelo com esses filtros.' : 'Nenhum modelo cadastrado ainda.')))))),
-    detalhe ? cartaoDetalhe(s, detalhe, edita, rerender, classesDe(detalhe.familia), editar) : null);
+    detalhe ? cartaoDetalhe(s, detalhe, edita && podeManterPadrao(user, detalhe.disciplina), rerender, classesDe(detalhe.familia), editar) : null);
 }
 
 // ---------------------------------------------------------------------------
@@ -181,7 +182,10 @@ async function novaVersao(s, m, rerender, classesDe) {
 function formModelo(s, rerender, classes) {
   const m = rasc;
   const inNome = el('input', { type: 'text', maxlength: 120, required: true, value: m.nome || '', 'aria-label': 'Nome do modelo', oninput: (e) => { m.nome = e.target.value; } });
-  const selDisc = select(DISCIPLINAS, { value: m.disciplina || '', placeholder: 'Sem disciplina específica', 'aria-label': 'Disciplina responsável', onchange: (e) => { m.disciplina = e.target.value || null; } });
+  const chefia = ['chefe', 'admin'].includes(s.user.role);
+  const minhasDisc = disciplinasPadroes(s.user);
+  if (!chefia && !m.disciplina && minhasDisc.length === 1) m.disciplina = minhasDisc[0];
+  const selDisc = select(minhasDisc, { value: m.disciplina || '', placeholder: chefia ? 'Sem disciplina específica' : 'Selecione a disciplina…', 'aria-label': 'Disciplina responsável', onchange: (e) => { m.disciplina = e.target.value || null; } });
   const rotulo = el('span', { class: 'campo-hint' }, rotuloPeriodicidade(m.periodicidade));
   const inN = el('input', { type: 'number', min: 1, max: 120, step: 1, value: m.periodicidade?.n ?? 1, 'aria-label': 'Periodicidade — quantidade', oninput: (e) => {
     m.periodicidade = { ...m.periodicidade, n: Math.round(Number(e.target.value) || 1) }; rotulo.textContent = rotuloPeriodicidade(m.periodicidade);
@@ -196,7 +200,8 @@ function formModelo(s, rerender, classes) {
   // Classes de ativo a que o modelo se aplica (grava na classe, ao salvar).
   const marcaClasse = (id) => (e) => { m.classes = e.target.checked ? [...new Set([...(m.classes || []), id])] : (m.classes || []).filter(x => x !== id); };
   const listaClasses = opcoesArvore(classes.filter(c => c.ativa !== false)).map(c => el('label', { class: 'opcao-linha' },
-    el('input', { type: 'checkbox', checked: (m.classes || []).includes(c.id), 'aria-label': `Classe ${c.nome.trim()}`, onchange: marcaClasse(c.id) }),
+    el('input', { type: 'checkbox', checked: (m.classes || []).includes(c.id), 'aria-label': `Classe ${(classes.find(x => x.id === c.id) || {}).nome || c.nome.trim()}`, onchange: marcaClasse(c.id),
+      disabled: !podeManterPadrao(s.user, (classes.find(x => x.id === c.id) || {}).disciplina || null) }),
     el('span', {}, c.nome)));
 
   const mover = (i, d) => { const j = i + d; if (j < 0 || j >= m.itens.length) return; [m.itens[i], m.itens[j]] = [m.itens[j], m.itens[i]]; rerender(); };

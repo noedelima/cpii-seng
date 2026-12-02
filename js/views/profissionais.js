@@ -6,6 +6,7 @@ import { CARGOS, AREAS, AREAS_APOIO, tipoAusenciaNome, ausenciaAtual, proximaAus
 import { avatar } from '../avatar.js';
 import { cargaProfissionais, limitePlanejamento, refIndividual } from '../calc.js';
 import { store } from '../store.js';
+import { consultoriasNaCarga } from '../manut.js';
 import { can } from '../auth.js';
 import { cardTarefas } from './tarefas.js';
 
@@ -19,7 +20,7 @@ export function viewProfissionais(rerender) {
   const profissionais = [...s.listProfissionais()]
     .sort((a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt-BR', { sensitivity: 'base' }));
   const carga = cargaProfissionais(s.listDemandas(), s.getInternas(), profissionais, params,
-    typeof s.listChamados === 'function' ? s.listChamados() : [],
+    [...(typeof s.listChamados === 'function' ? s.listChamados() : []), ...(typeof s.listOrdens === 'function' ? consultoriasNaCarga(s.listOrdens()) : [])],
     typeof s.listTarefas === 'function' ? s.listTarefas() : []);
   const podeEditar = can(user, 'profissionais');
 
@@ -38,8 +39,8 @@ export function viewProfissionais(rerender) {
       el('span', { class: 'sub' }, `(${{ titular: 'titular', substituto: 'substituto', planejamento: 'planejamento' }[x.papel]}${x.papel === 'planejamento' ? '' : `, ${x.pontos} pt${x.pontos === 1 ? '' : 's'}`}${x.emergencial ? ', emergencial' : ''})`)));
     // Chamados (consultoria/laudo) em atendimento — contagem à parte dos pontos.
     const detCh = (c.chamados || []).map(x => el('li', {},
-      el('a', { href: `#/chamado/${x.id}` }, x.assunto || x.id), ' ',
-      el('span', { class: 'sub' }, '(chamado em atendimento)')));
+      el('a', { href: x.os ? `#/manut/os/${x.id}` : `#/chamado/${x.id}` }, x.assunto || x.id), ' ',
+      el('span', { class: 'sub' }, x.os ? '(consultoria de ordem de serviço)' : '(chamado em atendimento)')));
     // Tarefas da seção ativas — contagem própria, sem limite (v1.28.4).
     const detTa = (c.tarefas || []).map(x => el('li', {},
       x.titulo, ' ',

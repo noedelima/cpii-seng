@@ -838,6 +838,64 @@ export function podeParticiparOS(user, os, campiVis) {
   return ['campus', 'planejador', 'manutencao'].includes(user.role) && noCampus(campiVis, os.campus);
 }
 
+// =============================================================================
+// CONSULTORIA DA ENGENHARIA E PAINEL (fase 4)
+// =============================================================================
+// OS paradas na etapa de consultoria (aguardando a Seção de Engenharia).
+export const consultoriasOS = (ordens) => ordens.filter(o => o.status === 'andamento' && (etapaAtualOS(o) || {}).acao === 'consultoria');
+// O engenheiro assume a consultoria: fica registrado na OS e conta na carga dele.
+export function assumirConsultoria(os, user, pid = null, agora = Date.now()) {
+  if (os.status !== 'andamento' || (etapaAtualOS(os) || {}).acao !== 'consultoria') throw new Error('A ordem não está na etapa de consultoria.');
+  if (!['engenharia', 'chefe', 'admin'].includes(user.role)) throw new Error('A consultoria cabe à Seção de Engenharia.');
+  return { consultor: { uid: user.uid, nome: user.nome || '', pid: pid || null, em: agora }, atualizadoEm: agora,
+    historico: [...os.historico, eventoOS('consultoria', `Consultoria assumida por ${user.nome || '—'}`, user, agora)] };
+}
+// Consultorias assumidas, na forma de "chamado em atendimento" — entram na carga
+// do profissional como os chamados de consultoria (sem pontos do art. 12).
+export const consultoriasNaCarga = (ordens) => consultoriasOS(ordens).filter(o => o.consultor && o.consultor.pid)
+  .map(o => ({ id: o.id, assunto: `${o.id} — ${o.titulo}`, status: 'atendimento', atendentes: [o.consultor.pid], os: true }));
+
+// Painel: totais e quebra por campus, por responsável da etapa e por classe de ativo.
+export function painelManutencao({ ativos, modelos, verificacoes, ordens }, agora = Date.now(), diasPeriodo = 90) {
+  const de = agora - diasPeriodo * DIA_MS;
+  const nova = (campus) => ({ campus, ativos: 0, aFazer: 0, atrasadas: 0, ncAbertas: 0, osAbertas: 0, osAtrasadas: 0, consultorias: 0, ind: null });
+  const mapa = new Map();
+  const de_ = (campus) => { if (!mapa.has(campus)) mapa.set(campus, nova(campus)); return mapa.get(campus); };
+  for (const a of ativos) if (a.situacao !== 'desativado') de_(a.campus).ativos++;
+  for (const e of agendaVerificacoes(ativos, modelos, verificacoes, agora)) {
+    if (['atrasada', 'hoje', 'andamento'].includes(e.estado)) de_(e.ativo.campus).aFazer++;
+    if (e.estado === 'atrasada') de_(e.ativo.campus).atrasadas++;
+  }
+  const porClasseMapa = new Map();
+  for (const v of verificacoes) {
+    if (v.status === 'concluida') de_(v.campus).ncAbertas += (v.pendencias || []).filter(p => p.situacao === 'aberta').length;
+    if (v.prevista < de || v.prevista > agora) continue;
+    const c = porClasseMapa.get(v.classe || '') || { classe: v.classe || '', previstas: 0, no_prazo: 0, atraso: 0, nao_realizada: 0, andamento: 0 };
+    c.previstas++; c[desfechoVerificacao(v)]++;
+    porClasseMapa.set(v.classe || '', c);
+  }
+  const resp = new Map(); let somaDias = 0, fechadas = 0;
+  for (const o of ordens) {
+    if (osAberta(o)) {
+      const l = de_(o.campus);
+      l.osAbertas++;
+      if (prazoOS(o, agora) === 'atrasada' || (prazoEtapaOS(o, agora) || {}).atrasada) l.osAtrasadas++;
+      const e = etapaAtualOS(o);
+      const chave = o.status === 'pausada' ? 'pausada' : (e ? e.responsavel : 'gestor');
+      resp.set(chave, (resp.get(chave) || 0) + 1);
+      if (o.status === 'andamento' && e && e.acao === 'consultoria') l.consultorias++;
+    } else if (o.status === 'concluida' && o.encerradaEm >= de) { somaDias += (o.encerradaEm - o.abertaEm) / DIA_MS; fechadas++; }
+  }
+  const campi = [...mapa.values()].map(l => ({ ...l, ind: indicadoresVerificacoes(verificacoes.filter(v => v.campus === l.campus), de, agora) }))
+    .sort((a, b) => a.campus.localeCompare(b.campus));
+  const total = campi.reduce((t, l) => { for (const k of ['ativos', 'aFazer', 'atrasadas', 'ncAbertas', 'osAbertas', 'osAtrasadas', 'consultorias']) t[k] += l[k]; return t; }, nova(''));
+  total.ind = indicadoresVerificacoes(verificacoes, de, agora);
+  const porClasse = [...porClasseMapa.values()].map(c => { const f = c.no_prazo + c.atraso + c.nao_realizada; return { ...c, cumprimento: f ? Math.round(100 * (c.no_prazo + c.atraso) / f) : null }; })
+    .sort((a, b) => b.nao_realizada - a.nao_realizada || b.previstas - a.previstas);
+  return { total, campi, porClasse, tempoMedio: fechadas ? Math.round(somaDias / fechadas) : null,
+    porResponsavel: [...resp.entries()].map(([id, n]) => ({ id, n })).sort((a, b) => b.n - a.n) };
+}
+
 // --- Permissões de tela (espelham as Security Rules) ------------------------------------
 const campiDe = (user) => !user ? [] : (Array.isArray(user.campi) && user.campi.length ? user.campi : (user.campus ? [user.campus] : []));
 
@@ -849,10 +907,26 @@ export const ehSeng = (user) => !!user && INTERNOS_SENG.includes(user.role);
 export function podeVerManut(user) {
   return ehSeng(user) || ehGestorCampus(user) || ehExterno(user);
 }
-// Padrões técnicos (classes de ativo e modelos de verificação): Engenharia, Chefia e Admin.
-export function podeEditarModelos(user) {
-  return !!user && ['engenharia', 'chefe', 'admin'].includes(user.role);
+// Padrões técnicos (classes de ativo e modelos de verificação): a Chefia e o Admin
+// mantêm todos; na Engenharia, só quem a Chefia DESTACOU para a disciplina
+// (usuário.padroes = ['Elétrica', ...] — Administração → Usuários).
+export function disciplinasPadroes(user) {
+  if (!user) return [];
+  if (['chefe', 'admin'].includes(user.role)) return DISCIPLINAS;
+  return user.role === 'engenharia' && Array.isArray(user.padroes) ? user.padroes.filter(d => DISCIPLINAS.includes(d)) : [];
 }
+export function podeEditarModelos(user) {
+  return disciplinasPadroes(user).length > 0;
+}
+// Um padrão específico: a Chefia mantém qualquer um (inclusive sem disciplina);
+// o engenheiro destacado, só os da(s) sua(s) disciplina(s).
+export function podeManterPadrao(user, disciplina) {
+  if (!user) return false;
+  if (['chefe', 'admin'].includes(user.role)) return true;
+  return !!disciplina && disciplinasPadroes(user).includes(disciplina);
+}
+// Painel da manutenção: SENG, gestores e planejadores.
+export const podeVerPainel = (user) => ehSeng(user) || ehGestorCampus(user) || (!!user && user.role === 'planejador');
 export const podeEditarClasses = podeEditarModelos;
 // Fluxos e prazos das ordens de serviço: Chefia e Admin.
 export function podeEditarFluxos(user) {

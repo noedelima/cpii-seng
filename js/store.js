@@ -15,6 +15,7 @@ import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PA
   idVerificacao, normalizarResposta, faltasVerificacao, resumoVerificacao, naoConformidades, podeExecutarVerificacao, ciclosPerdidos, registroNaoRealizada,
   normalizarOS, validarOS, montarOS, numeroOS, etapaAtualOS, avancarOS, devolverOS, pausarOS, retomarOS, cancelarOS, comentarOS,
   podeAbrirOS, podeConduzirOS, podePausarOS, podeCancelarOS, podeParticiparOS,
+  podeManterPadrao, podeEditarModelos, assumirConsultoria, DISCIPLINAS,
   normalizarClasse, validarClasse, normalizarFluxo, validarFluxo, normalizarLocal, validarLocal, validarAtivo, proximoCodigo } from './manut.js';
 
 const LS_KEY = 'seng-demandas-demo-v1';
@@ -60,6 +61,8 @@ class DemoProvider {
     }
     if (!this.db.manut.verificacoes) this.db.manut.verificacoes = [];   // fase 2
     if (!this.db.manut.ordens) this.db.manut.ordens = [];               // fase 3
+    // fase 4: a engenheira de demonstração é destacada para os padrões de todas as disciplinas
+    { const eng = this.db.usuarios.find(u => u.uid === 'u-eng'); if (eng && !Array.isArray(eng.padroes)) eng.padroes = [...DISCIPLINAS]; }
   }
   _entrada(id) { return this.db.entradas.find(e => e.id === id) || null; }
   static vistaDemanda(e) { return { ...e, chamadoOrigem: e.statusChamado ? e.id : undefined }; }
@@ -439,17 +442,23 @@ class DemoProvider {
       return this.db.manut.equipes.filter(v => v.uid === this.user.uid && v.ativo !== false).map(v => v.campus);
     return campiVisiveis(this.user);
   }
-  _exigeSeng() { if (!['engenharia', 'chefe', 'admin'].includes(this.user?.role)) throw new Error('Somente a Seção de Engenharia mantém os modelos.'); }
+  // Sem disciplina informada: basta manter padrões de alguma; com disciplina: precisa ser destacado para ela (ou ser Chefia).
+  _exigeSeng(disc) {
+    const ok = disc === undefined ? podeEditarModelos(this.user) : podeManterPadrao(this.user, disc);
+    if (!ok) throw new Error('Somente a Chefia e os engenheiros destacados para a disciplina mantêm este padrão.');
+  }
   _exigeGestor(campus) { if (!podeGerirCampus(this.user, campus)) throw new Error('Somente o gestor do campus (ou a Chefia) pode alterar este cadastro.'); }
 
   listModelos() { return this.user ? this.db.manut.modelos : []; }
   async salvarModelo(m, classesIds = null) {
     this._exigeSeng();
     const dados = normalizarModelo(m);
+    this._exigeSeng(dados.disciplina || null);
     const agora = Date.now();
     if (m.id) {
       const atual = this.db.manut.modelos.find(x => x.id === m.id);
       if (!atual || atual.status !== 'rascunho') throw new Error('Só rascunhos podem ser editados — crie uma nova versão.');
+      this._exigeSeng(atual.disciplina || null);
       Object.assign(atual, dados, { atualizadoEm: agora });
       this._vincularClasses(atual.familia, classesIds);
       this._log('Modelo de verificação editado', m.id, dados.nome); this._save(); return m.id;
@@ -464,6 +473,7 @@ class DemoProvider {
   async publicarModelo(id) {
     this._exigeSeng();
     const m = this.db.manut.modelos.find(x => x.id === id);
+    if (m) this._exigeSeng(m.disciplina || null);
     if (!m || m.status !== 'rascunho') throw new Error('Só rascunhos podem ser publicados.');
     if (!(m.itens || []).length) throw new Error('Inclua ao menos um item de verificação antes de publicar.');
     const agora = Date.now();
@@ -474,6 +484,7 @@ class DemoProvider {
   async novaVersaoModelo(id) {
     this._exigeSeng();
     const m = this.db.manut.modelos.find(x => x.id === id);
+    if (m) this._exigeSeng(m.disciplina || null);
     if (!m) throw new Error('Modelo não encontrado.');
     const daFamilia = this.db.manut.modelos.filter(x => x.familia === m.familia);
     if (daFamilia.some(x => x.status === 'rascunho')) throw new Error('Já existe um rascunho deste modelo — edite-o ou exclua-o.');
@@ -487,6 +498,7 @@ class DemoProvider {
   async arquivarModelo(id) {
     this._exigeSeng();
     const m = this.db.manut.modelos.find(x => x.id === id);
+    if (m) this._exigeSeng(m.disciplina || null);
     if (!m || m.status !== 'publicado') throw new Error('Só modelos publicados podem ser arquivados.');
     Object.assign(m, { status: 'arquivado', vigente: false, atualizadoEm: Date.now() });
     this._log('Modelo de verificação arquivado', id, m.nome); this._save();
@@ -494,6 +506,7 @@ class DemoProvider {
   async excluirModelo(id) {
     this._exigeSeng();
     const m = this.db.manut.modelos.find(x => x.id === id);
+    if (m) this._exigeSeng(m.disciplina || null);
     if (!m || m.status !== 'rascunho') throw new Error('Só rascunhos podem ser excluídos.');
     this.db.manut.modelos = this.db.manut.modelos.filter(x => x.id !== id);
     this._log('Rascunho de modelo excluído', id, m.nome); this._save();
@@ -506,7 +519,7 @@ class DemoProvider {
     if (!Array.isArray(ids)) return;
     for (const c of this.db.manut.classes) {
       const tem = (c.modelos || []).includes(familia), deve = ids.includes(c.id);
-      if (tem === deve) continue;
+      if (tem === deve || !podeManterPadrao(this.user, c.disciplina || null)) continue;   // só as classes que a pessoa mantém
       c.modelos = deve ? [...(c.modelos || []), familia] : c.modelos.filter(f => f !== familia);
       c.atualizadoEm = Date.now();
     }
@@ -514,12 +527,14 @@ class DemoProvider {
   async salvarClasse(c) {
     this._exigeSeng();
     const dados = normalizarClasse(c);
+    this._exigeSeng(dados.disciplina || null);
     const erro = validarClasse(dados, this.db.manut.classes, c.id || null);
     if (erro) throw new Error(erro);
     const agora = Date.now();
     if (c.id) {
       const atual = this.db.manut.classes.find(x => x.id === c.id);
       if (!atual) throw new Error('Classe não encontrada.');
+      this._exigeSeng(atual.disciplina || null);
       Object.assign(atual, dados, { atualizadoEm: agora });
       this._log('Classe de ativo atualizada', c.id, `${dados.sigla} · ${dados.nome}`); this._save(); return c.id;
     }
@@ -780,6 +795,11 @@ class DemoProvider {
   async retomarOS(id, motivo = '') { const os = this._os(id); this._exige(podePausarOS(this.user, os, this.campiManut())); this._gravarOS(os, retomarOS(os, this.user, motivo), 'OS retomada', motivo); }
   async cancelarOS(id, motivo) { const os = this._os(id); this._exige(podeCancelarOS(this.user, os, this.campiManut())); this._gravarOS(os, cancelarOS(os, this.user, motivo), 'OS cancelada', motivo); }
   async comentarOS(id, texto) { const os = this._os(id); this._exige(podeParticiparOS(this.user, os, this.campiManut())); this._gravarOS(os, comentarOS(os, this.user, texto), null); }
+  async assumirConsultoriaOS(id) {
+    const os = this._os(id);
+    const prof = typeof this.profissionalDoUsuario === 'function' ? this.profissionalDoUsuario() : null;
+    this._gravarOS(os, assumirConsultoria(os, this.user, prof ? prof.id : null), 'Consultoria de OS assumida', os.id);
+  }
   async anexarEvidenciaOS(id, arquivo, nome = 'arquivo') {
     const os = this._os(id);
     this._exige(podeParticiparOS(this.user, os, this.campiManut()));
