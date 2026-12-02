@@ -670,6 +670,174 @@ export function podeExecutarVerificacao(user, campus, campiVis) {
   return false;
 }
 
+// =============================================================================
+// ORDENS DE SERVIÇO (fase 3)
+// A OS nasce com uma CÓPIA das etapas do fluxo vigente do seu tipo — mudar o
+// fluxo depois não altera ordens em andamento. Cada etapa tem um responsável;
+// só ele (ou o gestor do campus, como fiscal, e a Chefia) a conclui ou devolve.
+// As funções de transição devolvem o PATCH a gravar e lançam Error se inválidas.
+// =============================================================================
+export const STATUS_OS = [
+  { id: 'andamento', nome: 'Em andamento', cor: 'st-analise' },
+  { id: 'pausada',   nome: 'Pausada',      cor: 'st-suspenso' },
+  { id: 'concluida', nome: 'Encerrada',    cor: 'st-atendimento' },
+  { id: 'cancelada', nome: 'Cancelada',    cor: 'st-cancelado' },
+];
+export const statusOS = (id) => STATUS_OS.find(x => x.id === id) || STATUS_OS[0];
+export const prioridadeNome = nomeDe(PRIORIDADES_OS);
+export const osAberta = (os) => os.status === 'andamento' || os.status === 'pausada';
+
+// Número = id do documento: OS + ano + campus + sequencial (por campus e ano).
+export function numeroOS(ordens, campus, agora = Date.now(), salto = 0) {
+  const prefixo = `OS${new Date(agora).getFullYear()}${campus}`;
+  let maior = 0;
+  for (const o of ordens) if ((o.id || '').startsWith(prefixo)) { const n = parseInt(o.id.slice(prefixo.length), 10); if (Number.isFinite(n) && n > maior) maior = n; }
+  return prefixo + String(maior + 1 + salto).padStart(3, '0');
+}
+export function normalizarOS(o) {
+  return {
+    campus: txt(o.campus, 8),
+    tipoOS: TIPOS_OS.some(x => x.id === o.tipoOS) ? o.tipoOS : '',
+    titulo: txt(o.titulo, 140),
+    descricao: txt(o.descricao, 3000),
+    prioridade: PRIORIDADES_OS.some(x => x.id === o.prioridade) ? o.prioridade : 'media',
+    ativoId: o.ativoId || null,
+    localId: o.localId || null,
+    localDetalhe: txt(o.localDetalhe, 160),
+  };
+}
+export function validarOS(o) {
+  if (!o.campus) return 'Selecione o campus.';
+  if (!o.tipoOS) return 'Selecione o tipo de ordem de serviço.';
+  if (!o.titulo) return 'Informe o título da ordem de serviço.';
+  if (!o.descricao) return 'Descreva o serviço a executar.';
+  if (!o.ativoId && !o.localId) return 'Indique o ativo ou o local do serviço.';
+  return null;
+}
+export const eventoOS = (tipo, texto, user, ts = Date.now()) => ({ ts, tipo, texto: txt(texto, 1000), uid: user.uid, nome: user.nome || '', role: user.role });
+
+// Documento da OS (sem o id): dados normalizados + cópia das etapas do fluxo.
+export function montarOS(dados, fluxo, ativo, user, agora = Date.now(), origem = null) {
+  const dias = (fluxo.prazos || {})[dados.prioridade] || 0;
+  return {
+    ...dados,
+    localId: dados.localId || (ativo && ativo.localId) || null,
+    ativoNome: ativo ? ativo.nome : '', ativoCodigo: ativo ? (ativo.codigo || '') : '', classe: ativo ? ativo.classe : '',
+    status: 'andamento', fluxoId: fluxo.id, fluxoNome: fluxo.nome,
+    etapas: fluxo.etapas.map((e, i) => ({ id: e.id, nome: e.nome, acao: e.acao, responsavel: e.responsavel, prazoDias: e.prazoDias || 0, opcional: !!e.opcional, exigeEvidencia: !!e.exigeEvidencia,
+      situacao: i === 0 ? 'atual' : 'pendente', iniciadaEm: i === 0 ? agora : null, concluidaEm: null, por: null, obs: '' })),
+    etapaAtual: 0,
+    prazoEm: dias ? agora + dias * DIA_MS : null,
+    origem: origem || { tipo: 'manual' },
+    abertaEm: agora, abertaPor: { uid: user.uid, nome: user.nome || '', role: user.role },
+    historico: [eventoOS('abertura', 'Ordem de serviço aberta', user, agora)],
+    evidencias: [], atualizadoEm: agora,
+  };
+}
+export const etapaAtualOS = (os) => (os.etapas || [])[os.etapaAtual] || null;
+// Próxima etapa, se for opcional (quem conclui a atual decide entre seguir para ela ou dispensá-la).
+export const proximaOpcionalOS = (os) => { const p = (os.etapas || [])[os.etapaAtual + 1]; return p && p.opcional ? p : null; };
+
+export function avancarOS(os, user, { obs = '', dispensarOpcional = false } = {}, agora = Date.now()) {
+  if (os.status !== 'andamento') throw new Error('A ordem de serviço não está em andamento.');
+  const i = os.etapaAtual; const e = os.etapas[i];
+  if (e.exigeEvidencia && !(os.evidencias || []).some(x => x.etapaId === e.id)) throw new Error('Anexe ao menos uma evidência desta etapa antes de concluí-la.');
+  const etapas = os.etapas.map(x => ({ ...x }));
+  etapas[i] = { ...e, situacao: 'concluida', concluidaEm: agora, por: { uid: user.uid, nome: user.nome || '' }, obs: txt(obs, 1000) };
+  const hist = [eventoOS('etapa', `Etapa concluída: ${e.nome}${obs ? ' — ' + obs : ''}`, user, agora)];
+  let j = i + 1;
+  while (dispensarOpcional && j < etapas.length && etapas[j].opcional) {
+    etapas[j] = { ...etapas[j], situacao: 'pulada' };
+    hist.push(eventoOS('etapa', `Etapa dispensada: ${etapas[j].nome}`, user, agora));
+    j++;
+  }
+  if (j >= etapas.length)
+    return { etapas, status: 'concluida', encerradaEm: agora, historico: [...os.historico, ...hist, eventoOS('encerramento', 'Ordem de serviço encerrada', user, agora)], atualizadoEm: agora };
+  etapas[j] = { ...etapas[j], situacao: 'atual', iniciadaEm: agora };
+  return { etapas, etapaAtual: j, historico: [...os.historico, ...hist], atualizadoEm: agora };
+}
+// Devolve à última etapa concluída (ex.: planejamento reprovado, serviço não validado).
+export function devolverOS(os, user, motivo, agora = Date.now()) {
+  if (os.status !== 'andamento') throw new Error('A ordem de serviço não está em andamento.');
+  const m = txt(motivo, 1000);
+  if (!m) throw new Error('Informe o motivo da devolução.');
+  const i = os.etapaAtual;
+  let p = i - 1;
+  while (p >= 0 && (os.etapas[p].situacao !== 'concluida' || os.etapas[p].acao === 'consultoria')) p--;   // a consultoria é parecer: a devolução volta a quem decide
+  if (p < 0) throw new Error('Não há etapa anterior para devolver.');
+  const etapas = os.etapas.map((x, n) => (n > p ? { ...x, situacao: 'pendente', iniciadaEm: null, concluidaEm: null, por: null } : { ...x }));
+  etapas[p] = { ...etapas[p], situacao: 'atual', iniciadaEm: agora, concluidaEm: null, por: null };
+  return { etapas, etapaAtual: p, atualizadoEm: agora,
+    historico: [...os.historico, eventoOS('devolucao', `Devolvida de “${os.etapas[i].nome}” para “${etapas[p].nome}”: ${m}`, user, agora)] };
+}
+const mudarStatusOS = (os, user, de, para, tipo, rotulo, motivo, agora, exigeMotivo = true) => {
+  if (!de.includes(os.status)) throw new Error('Operação não disponível na situação atual da ordem de serviço.');
+  const m = txt(motivo, 1000);
+  if (exigeMotivo && !m) throw new Error('Informe o motivo.');
+  return { status: para, atualizadoEm: agora, ...(para === 'cancelada' ? { encerradaEm: agora } : {}),
+    historico: [...os.historico, eventoOS(tipo, `${rotulo}${m ? ': ' + m : ''}`, user, agora)] };
+};
+export const pausarOS = (os, user, motivo, agora = Date.now()) => mudarStatusOS(os, user, ['andamento'], 'pausada', 'pausa', 'Ordem pausada', motivo, agora);
+export const retomarOS = (os, user, motivo = '', agora = Date.now()) => mudarStatusOS(os, user, ['pausada'], 'andamento', 'retomada', 'Ordem retomada', motivo, agora, false);
+export const cancelarOS = (os, user, motivo, agora = Date.now()) => mudarStatusOS(os, user, ['andamento', 'pausada'], 'cancelada', 'cancelamento', 'Ordem cancelada', motivo, agora);
+export function comentarOS(os, user, texto, agora = Date.now()) {
+  const t = txt(texto, 1000);
+  if (!t) throw new Error('Escreva o comentário.');
+  if (!osAberta(os)) throw new Error('Ordem encerrada — não recebe novos comentários.');
+  return { historico: [...os.historico, eventoOS('comentario', t, user, agora)], atualizadoEm: agora };
+}
+// Prazo total: sem_prazo | no_prazo | atrasada (aberta) | fechada_no_prazo | fechada_atrasada.
+export function prazoOS(os, agora = Date.now()) {
+  if (!os.prazoEm) return 'sem_prazo';
+  if (osAberta(os)) return agora > os.prazoEm ? 'atrasada' : 'no_prazo';
+  return (os.encerradaEm || 0) > os.prazoEm ? 'fechada_atrasada' : 'fechada_no_prazo';
+}
+// Prazo da etapa atual (limite e se já passou).
+export function prazoEtapaOS(os, agora = Date.now()) {
+  const e = etapaAtualOS(os);
+  if (!e || !osAberta(os) || !e.prazoDias || !e.iniciadaEm) return null;
+  const limite = e.iniciadaEm + e.prazoDias * DIA_MS;
+  return { limite, atrasada: agora > limite };
+}
+
+// --- Quem faz o quê na OS (espelha as Security Rules) ---------------------------
+const noCampus = (campiVis, campus) => Array.isArray(campiVis) && campiVis.includes(campus);
+// Abrem OS: o gestor do campus, o planejador vinculado e a Chefia.
+export function podeAbrirOS(user, campus, campiVis) {
+  if (!user || !campus) return false;
+  if (['chefe', 'admin'].includes(user.role)) return true;
+  return ['campus', 'planejador'].includes(user.role) && noCampus(campiVis, campus);
+}
+// Conduz a etapa atual (concluir/devolver): o responsável por ela; o gestor do
+// campus, como fiscal, em qualquer etapa que não seja da Engenharia; e a Chefia.
+export function podeConduzirOS(user, os, campiVis) {
+  const e = etapaAtualOS(os);
+  if (!user || !e || os.status !== 'andamento') return false;
+  if (['chefe', 'admin'].includes(user.role)) return true;
+  if (e.responsavel === 'engenharia') return user.role === 'engenharia';
+  if (!noCampus(campiVis, os.campus)) return false;
+  if (user.role === 'campus') return true;
+  if (user.role === 'planejador') return ['planejador', 'manutencao'].includes(e.responsavel);
+  return user.role === 'manutencao' && e.responsavel === 'manutencao';
+}
+// Pausar/retomar: gestor, planejador e Chefia. Cancelar e mudar prioridade: gestor e Chefia.
+export function podePausarOS(user, os, campiVis) {
+  if (!user || !osAberta(os)) return false;
+  if (['chefe', 'admin'].includes(user.role)) return true;
+  return ['campus', 'planejador'].includes(user.role) && noCampus(campiVis, os.campus);
+}
+export function podeCancelarOS(user, os, campiVis) {
+  if (!user || !osAberta(os)) return false;
+  if (['chefe', 'admin'].includes(user.role)) return true;
+  return user.role === 'campus' && noCampus(campiVis, os.campus);
+}
+// Comentar e anexar: todos os envolvidos enquanto a ordem está aberta.
+export function podeParticiparOS(user, os, campiVis) {
+  if (!user || !osAberta(os)) return false;
+  if (['engenharia', 'chefe', 'admin'].includes(user.role)) return true;
+  return ['campus', 'planejador', 'manutencao'].includes(user.role) && noCampus(campiVis, os.campus);
+}
+
 // --- Permissões de tela (espelham as Security Rules) ------------------------------------
 const campiDe = (user) => !user ? [] : (Array.isArray(user.campi) && user.campi.length ? user.campi : (user.campus ? [user.campus] : []));
 

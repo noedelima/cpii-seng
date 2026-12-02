@@ -653,6 +653,62 @@ service cloud.firestore {
       allow delete: if resource.data.status == 'andamento' && podeExecutar(resource.data.campus);
     }
 
+    // ---------- ordens de serviço (fase 3). O número é o id do documento. A OS
+    // nasce com a cópia das etapas do fluxo; quem conclui ou devolve a etapa é o
+    // responsável por ela — o gestor do campus (fiscal) atua em qualquer etapa que
+    // não seja da Engenharia, e a Chefia em todas. Abertura, campus, origem, fluxo
+    // e dados da solicitação são imutáveis; o histórico só cresce; encerrada ou
+    // cancelada, a OS não muda mais.
+    function osValida(o) {
+      return o.campus is string && o.campus.size() > 0 && o.campus.size() <= 8
+        && o.titulo is string && o.titulo.size() > 0 && o.titulo.size() <= 140
+        && o.tipoOS in ['corretiva', 'preventiva', 'emergencial', 'melhoria']
+        && o.prioridade in ['baixa', 'media', 'alta', 'critica']
+        && o.status in ['andamento', 'pausada', 'concluida', 'cancelada']
+        && o.etapas is list && o.etapas.size() >= 2 && o.etapas.size() <= 15
+        && o.etapaAtual is int && o.etapaAtual >= 0 && o.etapaAtual < o.etapas.size()
+        && o.historico is list && o.historico.size() >= 1 && o.historico.size() <= 400
+        && o.evidencias is list && o.evidencias.size() <= 60;
+    }
+    function conduzOS(o) {
+      let resp = o.etapas[o.etapaAtual].responsavel;
+      return isChefe()
+        || ( resp == 'engenharia' ? isEng()
+           : ( isCampusDe(o.campus)
+             || ( isExternoDe(o.campus) && (resp == 'manutencao' || (resp == 'planejador' && role() == 'planejador')) ) ) );
+    }
+    function osUpdateOk() {
+      let a = resource.data;
+      let d = request.resource.data;
+      let chaves = d.diff(a).affectedKeys();
+      let gestor = isChefe() || isCampusDe(a.campus);
+      let externo = !gestor && isExternoDe(a.campus);
+      return osValida(d)
+        && a.status in ['andamento', 'pausada']
+        && chaves.hasOnly(['etapas', 'etapaAtual', 'status', 'historico', 'evidencias', 'prioridade', 'prazoEm', 'encerradaEm', 'atualizadoEm'])
+        && d.historico.size() >= a.historico.size()
+        && d.historico[0] == a.historico[0]
+        && (!chaves.hasAny(['prioridade', 'prazoEm']) || gestor)
+        && ( chaves.hasAny(['etapas', 'etapaAtual'])
+             ? ( a.status == 'andamento' && d.status in ['andamento', 'concluida'] && conduzOS(a) )
+             : ( chaves.hasAny(['status'])
+                 ? ( gestor || (externo && role() == 'planejador' && d.status in ['andamento', 'pausada']) )
+                 : ( gestor || externo || isEng() ) ) );
+    }
+    match /ordens/{id} {
+      allow read: if isInterno() || isApoio()
+        || (resource != null && (isCampusDe(resource.data.campus) || isExternoDe(resource.data.campus)));
+      allow create: if osValida(request.resource.data)
+        && request.resource.data.status == 'andamento'
+        && request.resource.data.etapaAtual == 0
+        && request.resource.data.numero == id
+        && request.resource.data.abertaPor.uid == request.auth.uid
+        && ( isChefe() || isCampusDe(request.resource.data.campus)
+          || (isExternoDe(request.resource.data.campus) && role() == 'planejador') );
+      allow update: if osUpdateOk();
+      allow delete: if isAdmin();
+    }
+
     // ---------- empresas de manutenção — id = CNPJ (unicidade). O gestor só
     // acrescenta/retira os SEUS campi; edita os demais dados se a empresa atende
     // algum campus seu.

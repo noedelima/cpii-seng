@@ -7,6 +7,7 @@ import { api, apiLigada } from './api.js';
 import { CATEGORIAS_CHAMADO, STATUS_CHAMADO_ABERTO, slaChamado, PARAMS_DEFAULT, roleNome } from './config.js';
 import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS,
   idVerificacao, normalizarResposta, faltasVerificacao, resumoVerificacao, naoConformidades, ciclosPerdidos, registroNaoRealizada,
+  normalizarOS, validarOS, montarOS, numeroOS, etapaAtualOS, avancarOS, devolverOS, pausarOS, retomarOS, cancelarOS, comentarOS,
   normalizarClasse, validarClasse, normalizarFluxo, validarFluxo, normalizarLocal, validarLocal, validarAtivo, proximoCodigo } from './manut.js';
 import { calcularTransparencia } from './calc.js';
 
@@ -28,7 +29,7 @@ export class FirebaseProvider {
     this._chamados = [];
     this._entradas = [];
     // Módulo de Manutenção (v3.0)
-    this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = []; this._classes = []; this._locais = []; this._fluxos = []; this._verifs = [];
+    this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = []; this._classes = []; this._locais = []; this._fluxos = []; this._verifs = []; this._ordens = [];
     this._params = null;
     // v1.31 (#1): ficha pública (/publicas) + documentos completos autorizados.
     this._publicas = {};
@@ -109,7 +110,7 @@ export class FirebaseProvider {
           this._internas = {}; this._profissionais = []; this._usuarios = []; this._tarefas = [];
           this._notificacoes = []; this._diretorio = []; this._chamados = []; this._entradas = [];
           this._completas = {}; this._veTodasDemandas = false; this._agenda = null;
-          this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = []; this._classes = []; this._locais = []; this._fluxos = []; this._verifs = [];
+          this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = []; this._classes = []; this._locais = []; this._fluxos = []; this._verifs = []; this._ordens = [];
           this._mesclarDemandas();
         }
         this._emit();
@@ -721,12 +722,14 @@ export class FirebaseProvider {
       ouvir(fs.collection(this.db, 'ativos'), (l) => { this._ativos = l; }, 'ativos');
       ouvir(fs.collection(this.db, 'locais'), (l) => { this._locais = l; }, 'locais');
       ouvir(fs.collection(this.db, 'verificacoes'), (l) => { this._verifs = l; }, 'verificacoes');
+      ouvir(fs.collection(this.db, 'ordens'), (l) => { this._ordens = l; }, 'ordens');
       ouvir(fs.collection(this.db, 'equipes'), (l) => { this._equipes = l; }, 'equipes');
     } else if (rl === 'campus') {
       const campi = (Array.isArray(this.user.campi) && this.user.campi.length) ? this.user.campi : (this.user.campus ? [this.user.campus] : []);
       porCampi('ativos', campi, (l) => { this._ativos = l; });
       porCampi('locais', campi, (l) => { this._locais = l; });
       porCampi('verificacoes', campi, (l) => { this._verifs = l; });
+      porCampi('ordens', campi, (l) => { this._ordens = l; });
       porCampi('equipes', campi, (l) => { this._equipes = l; });
     } else {
       // Pessoa externa: os campi vêm dos vínculos ativos; os ativos são reassinados quando mudam.
@@ -739,7 +742,8 @@ export class FirebaseProvider {
         atual = campi.join();
         uns.forEach(fn => fn());
         uns = [...porCampi('ativos', campi, (x) => { this._ativos = x; }), ...porCampi('locais', campi, (x) => { this._locais = x; }),
-          ...porCampi('verificacoes', campi, (x) => { this._verifs = x; })];
+          ...porCampi('verificacoes', campi, (x) => { this._verifs = x; }),
+          ...porCampi('ordens', campi, (x) => { this._ordens = x; })];
       }, 'equipes');
     }
   }
@@ -1048,6 +1052,93 @@ export class FirebaseProvider {
     await this._loteComLog((lote, doc) => lote.update(doc('verificacoes', id), {
       justificativa, justificadaPor: { uid: this.user.uid, nome: this.user.nome || '', em: Date.now() }, atualizadoEm: Date.now() }),
       'Verificação não realizada justificada', id, justificativa);
+  }
+  // --- Ordens de serviço (fase 3) -------------------------------------------------
+  // Abertura e transições em lote com o registro de auditoria; comentários e
+  // evidências gravam direto (ficam na linha do tempo da própria OS).
+  listOrdens() { return this.user ? this._ordens : []; }
+  _os(id) {
+    const os = this._ordens.find(o => o.id === id);
+    if (!os) throw new Error('Ordem de serviço não encontrada.');
+    return os;
+  }
+  async abrirOS(dadosBrutos, origem = null) {
+    const dados = normalizarOS(dadosBrutos);
+    const erro = validarOS(dados);
+    if (erro) throw new Error(erro);
+    const fluxo = this._fluxos.find(f => f.tipoOS === dados.tipoOS && f.situacao === 'vigente');
+    if (!fluxo) throw new Error('Não há fluxo vigente para este tipo de ordem de serviço. A Chefia da Engenharia define o fluxo em Padrões → Fluxos de OS.');
+    const ativo = dados.ativoId ? this._ativos.find(a => a.id === dados.ativoId && a.campus === dados.campus) : null;
+    if (dados.ativoId && !ativo) throw new Error('Ativo não encontrado neste campus.');
+    let pendencias = null;
+    if (origem && origem.tipo === 'verificacao') {
+      const v = this._verifs.find(x => x.id === origem.verificacaoId);
+      const p = v && (v.pendencias || []).find(x => x.itemId === origem.itemId);
+      if (!p || p.situacao !== 'aberta') throw new Error('A não conformidade já foi tratada.');
+      pendencias = v.pendencias;
+    }
+    // O número é o id do documento. Se outra pessoa abriu uma OS no mesmo instante,
+    // as rules recusam a regravação e a abertura tenta o número seguinte.
+    for (let salto = 0; salto < 5; salto++) {
+      const agora = Date.now();
+      const id = numeroOS(this._ordens, dados.campus, agora, salto);
+      try {
+        await this._loteComLog((lote, doc) => {
+          lote.set(doc('ordens', id), { numero: id, ...montarOS(dados, fluxo, ativo, this.user, agora, origem) });
+          if (pendencias) lote.update(doc('verificacoes', origem.verificacaoId), {
+            pendencias: pendencias.map(p => (p.itemId === origem.itemId ? { ...p, situacao: 'os', osId: id } : p)), atualizadoEm: agora });
+        }, 'Ordem de serviço aberta', id, `${dados.campus} · ${dados.titulo}`);
+        return id;
+      } catch (e) { if (e.code !== 'permission-denied' || salto === 4) throw e; }
+    }
+    return null;
+  }
+  async _transicaoOS(id, montarPatch, acao, detalhe = '') {
+    const os = this._os(id);
+    const patch = montarPatch(os);
+    await this._loteComLog((lote, doc) => lote.update(doc('ordens', id), patch), acao, id, detalhe);
+  }
+  async avancarOS(id, opcoes = {}) { const etapa = (etapaAtualOS(this._os(id)) || {}).nome || ''; await this._transicaoOS(id, (os) => avancarOS(os, this.user, opcoes), 'Etapa de OS concluída', etapa); }
+  async devolverOS(id, motivo) { await this._transicaoOS(id, (os) => devolverOS(os, this.user, motivo), 'OS devolvida à etapa anterior', motivo); }
+  async pausarOS(id, motivo) { await this._transicaoOS(id, (os) => pausarOS(os, this.user, motivo), 'OS pausada', motivo); }
+  async retomarOS(id, motivo = '') { await this._transicaoOS(id, (os) => retomarOS(os, this.user, motivo), 'OS retomada', motivo); }
+  async cancelarOS(id, motivo) { await this._transicaoOS(id, (os) => cancelarOS(os, this.user, motivo), 'OS cancelada', motivo); }
+  async comentarOS(id, texto) {
+    const fs = this._F;
+    await fs.updateDoc(fs.doc(this.db, 'ordens', id), comentarOS(this._os(id), this.user, texto));
+  }
+  // Evidências: ordens/{campus}/{id}/{arquivo} (imagem ou PDF) — as Storage Rules
+  // conferem o perfil/vínculo e que a ordem está aberta.
+  async anexarEvidenciaOS(id, arquivo, nome = 'arquivo') {
+    const os = this._os(id);
+    const st = this._St; const fs = this._F;
+    const limpo = String(nome).replace(/[^\w.\-]+/g, '_').slice(-60);
+    const path = `ordens/${os.campus}/${id}/${Date.now()}_${limpo}`;
+    const ref = st.ref(this.storage, path);
+    await st.uploadBytesResumable(ref, arquivo, { contentType: arquivo.type || 'application/octet-stream', customMetadata: { uid: this.user.uid } });
+    const etapa = etapaAtualOS(os);
+    const ev = { path, url: await st.getDownloadURL(ref), nome: limpo, tipo: arquivo.type || '', etapaId: etapa ? etapa.id : '', etapaNome: etapa ? etapa.nome : '',
+      por: this.user.nome || '', porUid: this.user.uid, ts: Date.now() };
+    await fs.updateDoc(fs.doc(this.db, 'ordens', id), { evidencias: [...(this._os(id).evidencias || []), ev], atualizadoEm: Date.now() });
+    return ev;
+  }
+  async removerEvidenciaOS(id, path) {
+    const os = this._os(id);
+    const fs = this._F;
+    await fs.updateDoc(fs.doc(this.db, 'ordens', id), { evidencias: (os.evidencias || []).filter(e => e.path !== path), atualizadoEm: Date.now() });
+    try { await this._St.deleteObject(this._St.ref(this.storage, path)); } catch (e) { console.warn('removerEvidenciaOS', e); }
+  }
+  // Não conformidade que não vira OS: o gestor (ou a Chefia) dispensa, com motivo.
+  async dispensarPendencia(verificacaoId, itemId, motivo) {
+    const v = this._verifs.find(x => x.id === verificacaoId);
+    const p = v && (v.pendencias || []).find(x => x.itemId === itemId);
+    if (!p || p.situacao !== 'aberta') throw new Error('A não conformidade já foi tratada.');
+    const m = String(motivo || '').trim().slice(0, 600);
+    if (!m) throw new Error('Informe o motivo da dispensa.');
+    const agora = Date.now();
+    await this._loteComLog((lote, doc) => lote.update(doc('verificacoes', verificacaoId), {
+      pendencias: v.pendencias.map(x => (x.itemId === itemId ? { ...x, situacao: 'dispensada', motivo: m, por: { uid: this.user.uid, nome: this.user.nome || '', em: agora } } : x)), atualizadoEm: agora }),
+      'Não conformidade dispensada', verificacaoId, `${p.texto} — ${m}`);
   }
 
   // --- Empresas (id = CNPJ) -------------------------------------------------------------

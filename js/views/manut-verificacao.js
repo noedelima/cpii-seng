@@ -9,8 +9,9 @@ import { campusNome } from '../config.js';
 import { store } from '../store.js';
 import {
   RESPOSTAS, resultadoItem, resumoVerificacao, faltasVerificacao, rotuloFaixa, rotuloPeriodicidade, caminho, avaliarMedida,
-  podeVerManut, podeExecutarVerificacao, podeGerirCampus,
+  podeVerManut, podeExecutarVerificacao, podeGerirCampus, podeAbrirOS,
 } from '../manut.js';
+import { prepararOS } from './manut-os.js';
 
 // Textos em digitação (por verificação): sobrevivem aos rerenders do store.
 let rasc = { id: null, itens: {}, obsGeral: null, faltas: null };
@@ -205,6 +206,36 @@ export function viewManutVerificacao(rerender, id) {
     catch (e) { toast(e.message || 'Falha ao descartar.', 'erro'); }
   };
 
+  // Não conformidades: viram ordem de serviço (gestor, planejador, Chefia) ou são dispensadas, com motivo, pelo gestor.
+  const campiVisP = s.campiManut();
+  const pendenciaItem = (p) => {
+    const acoes = [];
+    if (p.situacao === 'os') acoes.push(el('a', { class: 'btn ghost sm', href: `#/manut/os/${p.osId}` }, `Ordem ${p.osId}`));
+    else if (p.situacao === 'dispensada') acoes.push(el('span', { class: 'sub' }, `Dispensada por ${p.por?.nome || '—'}: ${p.motivo || ''}`));
+    else {
+      if (podeAbrirOS(user, v.campus, campiVisP)) acoes.push(el('button', { class: 'btn primario sm', type: 'button', 'aria-label': `Abrir ordem de serviço para: ${p.texto}`, onclick: () => prepararOS({
+        campus: v.campus, tipoOS: 'preventiva', prioridade: 'media', ativoId: v.ativoId, localId: v.localId || null,
+        titulo: `${p.texto} — ${v.ativoNome}`.slice(0, 140),
+        descricao: `Não conformidade registrada na verificação “${v.modeloNome}”, concluída em ${fmtData(v.concluidaEm)}.\nItem: ${p.texto}${p.detalhe ? ' (' + p.detalhe + ')' : ''}\nObservação: ${p.obs || '—'}`,
+        origem: { tipo: 'verificacao', verificacaoId: v.id, itemId: p.itemId } }) }, 'Abrir ordem de serviço'));
+      if (podeGerirCampus(user, v.campus)) acoes.push(el('button', { class: 'btn ghost sm', type: 'button', 'aria-label': `Dispensar: ${p.texto}`,
+        onclick: () => { rasc.dispensa = rasc.dispensa && rasc.dispensa.itemId === p.itemId ? null : { itemId: p.itemId, motivo: '' }; rerender(); } }, 'Dispensar'));
+    }
+    let painel = null;
+    if (p.situacao === 'aberta' && rasc.dispensa && rasc.dispensa.itemId === p.itemId) {
+      const tx = el('textarea', { rows: 2, maxlength: 600, 'aria-label': 'Motivo da dispensa', placeholder: 'Por que esta não conformidade não vira ordem de serviço (obrigatório)', oninput: (e) => { rasc.dispensa.motivo = e.target.value; } });
+      tx.value = rasc.dispensa.motivo;
+      painel = el('div', { class: 'os-painel' }, tx, el('div', { class: 'form-acoes' }, el('button', { class: 'btn primario sm', type: 'button', onclick: async () => {
+        try { await s.dispensarPendencia(v.id, p.itemId, rasc.dispensa.motivo); rasc.dispensa = null; toast('Não conformidade dispensada.'); rerender(); }
+        catch (e) { toast(e.message || 'Falha ao dispensar.', 'erro'); }
+      } }, 'Confirmar dispensa')));
+    }
+    return el('li', {},
+      el('span', {}, p.texto), p.detalhe ? el('span', { class: 'sub' }, ` · ${p.detalhe}`) : null,
+      el('span', { class: 'sub item-ajuda' }, `${p.obs || 'Sem observação.'}${p.geraOS ? '' : ' (registro, sem ordem de serviço sugerida)'}`),
+      el('div', { class: 'acoes-linha esquerda' }, acoes), painel);
+  };
+
   return frag(
     voltar,
     el('section', { class: 'card' },
@@ -241,7 +272,5 @@ export function viewManutVerificacao(rerender, id) {
           v.obsGeral ? info('Observações gerais', v.obsGeral) : null,
           (v.pendencias || []).length ? frag(
             el('h3', {}, `Não conformidades (${v.pendencias.length})`),
-            el('ul', { class: 'manut-itens' }, v.pendencias.map(p => el('li', {},
-              el('span', {}, p.texto), p.detalhe ? el('span', { class: 'sub' }, ` · ${p.detalhe}`) : null,
-              el('span', { class: 'sub item-ajuda' }, `${p.obs || 'Sem observação.'}${p.geraOS ? '' : ' (registro, sem ordem de serviço)'}`))))) : null));
+            el('ul', { class: 'manut-itens pendencias' }, v.pendencias.map(pendenciaItem))) : null));
 }

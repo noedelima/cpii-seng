@@ -13,6 +13,8 @@ import { seedDemo } from './seed.js';
 import { seedManut } from './manut-seed.js';
 import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS, podeGerirCampus,
   idVerificacao, normalizarResposta, faltasVerificacao, resumoVerificacao, naoConformidades, podeExecutarVerificacao, ciclosPerdidos, registroNaoRealizada,
+  normalizarOS, validarOS, montarOS, numeroOS, etapaAtualOS, avancarOS, devolverOS, pausarOS, retomarOS, cancelarOS, comentarOS,
+  podeAbrirOS, podeConduzirOS, podePausarOS, podeCancelarOS, podeParticiparOS,
   normalizarClasse, validarClasse, normalizarFluxo, validarFluxo, normalizarLocal, validarLocal, validarAtivo, proximoCodigo } from './manut.js';
 
 const LS_KEY = 'seng-demandas-demo-v1';
@@ -57,6 +59,7 @@ class DemoProvider {
       this._save();
     }
     if (!this.db.manut.verificacoes) this.db.manut.verificacoes = [];   // fase 2
+    if (!this.db.manut.ordens) this.db.manut.ordens = [];               // fase 3
   }
   _entrada(id) { return this.db.entradas.find(e => e.id === id) || null; }
   static vistaDemanda(e) { return { ...e, chamadoOrigem: e.statusChamado ? e.id : undefined }; }
@@ -729,6 +732,80 @@ class DemoProvider {
     this._exigeGestor(v.campus);
     Object.assign(v, { justificativa: String(texto || '').trim().slice(0, 600), justificadaPor: { uid: this.user.uid, nome: this.user.nome || '', em: Date.now() }, atualizadoEm: Date.now() });
     this._log('Verificação não realizada justificada', id, v.justificativa); this._save();
+  }
+  // --- Ordens de serviço (fase 3) -------------------------------------------------
+  listOrdens() {
+    const vis = this.campiManut();
+    return vis === null ? this.db.manut.ordens : this.db.manut.ordens.filter(o => vis.includes(o.campus));
+  }
+  _os(id) {
+    const os = this.db.manut.ordens.find(o => o.id === id);
+    if (!os) throw new Error('Ordem de serviço não encontrada.');
+    return os;
+  }
+  _exige(cond, msg = 'Sem permissão para esta operação na ordem de serviço.') { if (!cond) throw new Error(msg); }
+  async abrirOS(dadosBrutos, origem = null) {
+    const dados = normalizarOS(dadosBrutos);
+    const erro = validarOS(dados);
+    if (erro) throw new Error(erro);
+    this._exige(podeAbrirOS(this.user, dados.campus, this.campiManut()), 'Somente o gestor do campus, o planejador ou a Chefia abrem ordens de serviço.');
+    const fluxo = this.db.manut.fluxos.find(f => f.tipoOS === dados.tipoOS && f.situacao === 'vigente');
+    if (!fluxo) throw new Error('Não há fluxo vigente para este tipo de ordem de serviço. A Chefia da Engenharia define o fluxo em Padrões → Fluxos de OS.');
+    const ativo = dados.ativoId ? this.db.manut.ativos.find(a => a.id === dados.ativoId && a.campus === dados.campus) : null;
+    if (dados.ativoId && !ativo) throw new Error('Ativo não encontrado neste campus.');
+    const agora = Date.now();
+    const id = numeroOS(this.db.manut.ordens, dados.campus, agora);
+    if (origem && origem.tipo === 'verificacao') {
+      const v = this.db.manut.verificacoes.find(x => x.id === origem.verificacaoId);
+      const p = v && (v.pendencias || []).find(x => x.itemId === origem.itemId);
+      if (!p || p.situacao !== 'aberta') throw new Error('A não conformidade já foi tratada.');
+      Object.assign(p, { situacao: 'os', osId: id }); v.atualizadoEm = agora;
+    }
+    this.db.manut.ordens.push({ id, numero: id, ...montarOS(dados, fluxo, ativo, this.user, agora, origem) });
+    this._log('Ordem de serviço aberta', id, `${dados.campus} · ${dados.titulo}`); this._save(); return id;
+  }
+  _gravarOS(os, patch, acao, detalhe = '') { Object.assign(os, patch); if (acao) this._log(acao, os.id, detalhe); this._save(); }
+  async avancarOS(id, opcoes = {}) {
+    const os = this._os(id);
+    this._exige(podeConduzirOS(this.user, os, this.campiManut()), 'A etapa atual cabe a outro responsável.');
+    const etapa = etapaAtualOS(os).nome;
+    this._gravarOS(os, avancarOS(os, this.user, opcoes), 'Etapa de OS concluída', etapa);
+  }
+  async devolverOS(id, motivo) {
+    const os = this._os(id);
+    this._exige(podeConduzirOS(this.user, os, this.campiManut()), 'A etapa atual cabe a outro responsável.');
+    this._gravarOS(os, devolverOS(os, this.user, motivo), 'OS devolvida à etapa anterior', motivo);
+  }
+  async pausarOS(id, motivo) { const os = this._os(id); this._exige(podePausarOS(this.user, os, this.campiManut())); this._gravarOS(os, pausarOS(os, this.user, motivo), 'OS pausada', motivo); }
+  async retomarOS(id, motivo = '') { const os = this._os(id); this._exige(podePausarOS(this.user, os, this.campiManut())); this._gravarOS(os, retomarOS(os, this.user, motivo), 'OS retomada', motivo); }
+  async cancelarOS(id, motivo) { const os = this._os(id); this._exige(podeCancelarOS(this.user, os, this.campiManut())); this._gravarOS(os, cancelarOS(os, this.user, motivo), 'OS cancelada', motivo); }
+  async comentarOS(id, texto) { const os = this._os(id); this._exige(podeParticiparOS(this.user, os, this.campiManut())); this._gravarOS(os, comentarOS(os, this.user, texto), null); }
+  async anexarEvidenciaOS(id, arquivo, nome = 'arquivo') {
+    const os = this._os(id);
+    this._exige(podeParticiparOS(this.user, os, this.campiManut()));
+    const a = await this.uploadAnexoChamado(`os-${id}`, os.campus, arquivo);
+    const etapa = etapaAtualOS(os);
+    const ev = { path: a.path, url: a.url, nome: String(nome).slice(0, 80), tipo: arquivo.type || '', etapaId: etapa ? etapa.id : '', etapaNome: etapa ? etapa.nome : '',
+      por: this.user.nome || '', porUid: this.user.uid, ts: Date.now() };
+    this._gravarOS(os, { evidencias: [...(os.evidencias || []), ev], atualizadoEm: Date.now() }, null);
+    return ev;
+  }
+  async removerEvidenciaOS(id, path) {
+    const os = this._os(id);
+    const ev = (os.evidencias || []).find(e => e.path === path);
+    this._exige(ev && podeParticiparOS(this.user, os, this.campiManut()) && (ev.porUid === this.user.uid || ['chefe', 'admin'].includes(this.user.role)), 'Só quem enviou (ou a Chefia) remove a evidência.');
+    this._gravarOS(os, { evidencias: os.evidencias.filter(e => e.path !== path), atualizadoEm: Date.now() }, null);
+  }
+  // Não conformidade que não vira OS: o gestor (ou a Chefia) dispensa, com motivo.
+  async dispensarPendencia(verificacaoId, itemId, motivo) {
+    const v = this.db.manut.verificacoes.find(x => x.id === verificacaoId);
+    const p = v && (v.pendencias || []).find(x => x.itemId === itemId);
+    if (!p || p.situacao !== 'aberta') throw new Error('A não conformidade já foi tratada.');
+    this._exigeGestor(v.campus);
+    const m = String(motivo || '').trim().slice(0, 600);
+    if (!m) throw new Error('Informe o motivo da dispensa.');
+    Object.assign(p, { situacao: 'dispensada', motivo: m, por: { uid: this.user.uid, nome: this.user.nome || '', em: Date.now() } }); v.atualizadoEm = Date.now();
+    this._log('Não conformidade dispensada', verificacaoId, `${p.texto} — ${m}`); this._save();
   }
 
   listEmpresas() { return this.user ? this.db.manut.empresas : []; }

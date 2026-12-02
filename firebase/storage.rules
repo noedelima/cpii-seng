@@ -88,6 +88,21 @@ service firebase.storage {
       allow delete: if papel() in ['chefe', 'admin']
                     || (executaEm(campus) && enviadoPorMim() && verifAberta(id, campus));
     }
+    // v3.0 (ADR-005, fase 3) — evidências das ORDENS DE SERVIÇO em
+    // ordens/{campus}/{id}/{arquivo} (imagem ou PDF). Enviam os envolvidos no
+    // campus (gestor, pessoas externas vinculadas), a Chefia e a Engenharia,
+    // enquanto a ordem está aberta. Cada um remove o que enviou; a Chefia, tudo.
+    function osAberta(id, c) {
+      return registro('ordens', id).get('campus', '') == c
+          && registro('ordens', id).get('status', '') in ['andamento', 'pausada'];
+    }
+    match /ordens/{campus}/{id}/{arquivo} {
+      allow read:   if isInterno() || isCampusDe(campus) || isExternoDe(campus);
+      allow create: if envioOk() && (executaEm(campus) || isSeng()) && osAberta(id, campus);
+      allow update: if false;
+      allow delete: if papel() in ['chefe', 'admin']
+                    || ((executaEm(campus) || isSeng()) && enviadoPorMim() && osAberta(id, campus));
+    }
     // Caminhos LEGADOS (até a v1.31): somente leitura; remoção pela SENG técnica.
     // Os itens continuam referenciados nos anexos das entradas (path/url).
     match /chamados/{campus}/{chamadoId}/{arquivo} {

@@ -876,6 +876,28 @@ html[data-tema="escuro"] .btn-link { color: var(--acento); }
 .foto-add input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
 .verif-faltas { padding: 10px 14px; margin-bottom: 12px; border: 1px solid var(--perigo); border-radius: var(--raio-sm); font-size: .9rem; }
 .verif-faltas ul { margin: 6px 0 0; padding-left: 20px; }
+/* v3.0 fase 3 — Manutenção: ordens de serviço */
+.os-acao { border: 2px solid var(--marca, var(--acao)); }
+.os-acao textarea, .os-painel textarea { width: 100%; }
+.os-painel { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.os-etapas { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.os-etapa { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--borda); border-left: 4px solid var(--borda-forte); border-radius: var(--raio-sm); font-size: .92rem; }
+.os-etapa.sit-concluida { border-left-color: #4F8A57; }
+.os-etapa.sit-atual { border-left-color: #C99A3C; background: var(--kpi-hover); }
+.os-etapa.sit-pulada { opacity: .6; }
+.os-etapa-corpo { flex: 1; min-width: 0; }
+.os-evidencias { display: flex; flex-direction: column; gap: 8px; }
+.os-evidencia { display: flex; gap: 10px; align-items: center; }
+.os-evidencia-info { flex: 1; min-width: 0; font-size: .9rem; overflow-wrap: anywhere; }
+.os-pdf { display: flex; align-items: center; justify-content: center; width: 72px; height: 72px; font-weight: 700; font-size: .8rem; line-height: 1; color: var(--texto-2); }
+.os-linha { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.os-evento { display: flex; flex-direction: column; gap: 2px; padding-left: 12px; border-left: 3px solid var(--borda-forte); font-size: .92rem; }
+.os-evento.ev-comentario { border-left-color: var(--acao); }
+.os-evento.ev-devolucao, .os-evento.ev-cancelamento { border-left-color: var(--perigo); }
+.os-evento-texto { white-space: pre-wrap; overflow-wrap: anywhere; }
+.manut-itens.pendencias { gap: 12px; }
+.manut-itens.pendencias .acoes-linha { margin-top: 6px; }
+.detalhe-desc p { white-space: pre-wrap; }
 @media (max-width: 760px) {
   .campo-linha, .etapa-linha { grid-template-columns: minmax(0, 1fr); }
   .etapa-linha .item-num { display: none; }
