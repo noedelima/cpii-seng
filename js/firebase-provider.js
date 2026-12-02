@@ -8,7 +8,7 @@ import { CATEGORIAS_CHAMADO, STATUS_CHAMADO_ABERTO, slaChamado, PARAMS_DEFAULT, 
 import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS,
   idVerificacao, normalizarResposta, faltasVerificacao, resumoVerificacao, naoConformidades, ciclosPerdidos, registroNaoRealizada,
   normalizarOS, validarOS, montarOS, numeroOS, etapaAtualOS, avancarOS, devolverOS, pausarOS, retomarOS, cancelarOS, comentarOS,
-  podeManterPadrao, assumirConsultoria,
+  podeManterPadrao, assumirConsultoria, definirFonteCampiLiberados,
   normalizarClasse, validarClasse, normalizarFluxo, validarFluxo, normalizarLocal, validarLocal, validarAtivo, proximoCodigo } from './manut.js';
 import { calcularTransparencia } from './calc.js';
 
@@ -693,6 +693,7 @@ export class FirebaseProvider {
   // (/equipes) — é o vínculo, e não o perfil, que dá acesso (ver rules).
   // ===========================================================================
   _assinarManut() {
+    definirFonteCampiLiberados(() => this.getParams().manutCampi);   // implantação gradual (config/params)
     const fs = this._F;
     const rl = this.user?.role;
     const uid = this.user.uid;

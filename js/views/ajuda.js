@@ -1,5 +1,5 @@
 // =============================================================================
-// Ajuda — manuais (Campus, Engenharia, CODIR) renderizados a partir de Markdown.
+// Ajuda — manuais (Campus, Engenharia, CODIR, Manutenção) renderizados a partir de Markdown.
 // Conteúdo confiável e embutido no repositório (docs/ajuda/*.md). Renderização
 // monta nós do DOM (sem innerHTML) — coerente com a política de segurança.
 // =============================================================================
@@ -11,6 +11,7 @@ const MANUAIS = [
   { id: 'campus', rotulo: 'Campus', arq: 'docs/ajuda/Manual-Campus.md' },
   { id: 'engenharia', rotulo: 'Engenharia', arq: 'docs/ajuda/Manual-Engenharia.md' },
   { id: 'codir', rotulo: 'CODIR', arq: 'docs/ajuda/Manual-CODIR.md' },
+  { id: 'manutencao', rotulo: 'Manutenção', arq: 'docs/ajuda/Manual-Manutencao.md' },
 ];
 let abaAtual = null; // definida no 1º acesso conforme o perfil do usuário
 const cache = {};
@@ -135,7 +136,7 @@ export function viewAjuda(rerender) {
   // Abre no manual do perfil de quem está logado (campus por padrão).
   if (!abaAtual) {
     const r = store()?.user?.role;
-    abaAtual = r === 'codir' ? 'codir' : ['engenharia', 'chefe', 'admin'].includes(r) ? 'engenharia' : 'campus';
+    abaAtual = ['planejador', 'manutencao'].includes(r) ? 'manutencao' : r === 'codir' ? 'codir' : ['engenharia', 'chefe', 'admin'].includes(r) ? 'engenharia' : 'campus';
   }
   const barra = el('nav', { class: 'abas', 'aria-label': 'Manuais' },
     MANUAIS.map(m => el('button', {

@@ -10,6 +10,15 @@ const INTERNOS_SENG = ['engenharia', 'estagiario', 'administrativo', 'chefe', 'a
 
 export const DISCIPLINAS = ['Arquitetura', 'Civil', 'Elétrica', 'Mecânica', 'Segurança do Trabalho'];
 
+// --- Implantação gradual --------------------------------------------------------
+// Fora da SENG, o módulo só existe para os campi HABILITADOS pela Chefia
+// (parâmetro `manutCampi`). O provedor de dados registra de onde ler a lista;
+// sem lista, o módulo fica fechado para gestores e empresas.
+let fonteLiberados = () => null;
+export const definirFonteCampiLiberados = (f) => { fonteLiberados = f; };
+export const campiLiberados = () => { const l = fonteLiberados(); return Array.isArray(l) ? l : []; };
+export const campusLiberado = (c) => campiLiberados().includes(c);
+
 const nomeDe = (lista) => (id) => (lista.find(x => x.id === id) || {}).nome || id || '—';
 
 // --- Árvores (classes de ativo, locais do campus, ativo principal) ---------------
@@ -904,8 +913,9 @@ export const ehGestorCampus = (user) => !!user && user.role === 'campus';
 export const ehSeng = (user) => !!user && INTERNOS_SENG.includes(user.role);
 
 // Quem enxerga o módulo: SENG (todos os campi), gestores e pessoas externas vinculadas.
+const gestorHabilitado = (user) => ehGestorCampus(user) && campiDe(user).some(campusLiberado);
 export function podeVerManut(user) {
-  return ehSeng(user) || ehGestorCampus(user) || ehExterno(user);
+  return ehSeng(user) || gestorHabilitado(user) || ehExterno(user);
 }
 // Padrões técnicos (classes de ativo e modelos de verificação): a Chefia e o Admin
 // mantêm todos; na Engenharia, só quem a Chefia DESTACOU para a disciplina
@@ -926,7 +936,7 @@ export function podeManterPadrao(user, disciplina) {
   return !!disciplina && disciplinasPadroes(user).includes(disciplina);
 }
 // Painel da manutenção: SENG, gestores e planejadores.
-export const podeVerPainel = (user) => ehSeng(user) || ehGestorCampus(user) || (!!user && user.role === 'planejador');
+export const podeVerPainel = (user) => ehSeng(user) || gestorHabilitado(user) || (!!user && user.role === 'planejador');
 export const podeEditarClasses = podeEditarModelos;
 // Fluxos e prazos das ordens de serviço: Chefia e Admin.
 export function podeEditarFluxos(user) {
@@ -936,14 +946,14 @@ export function podeEditarFluxos(user) {
 export function podeGerirCampus(user, campus) {
   if (!user || !campus) return false;
   if (['chefe', 'admin'].includes(user.role)) return true;
-  return ehGestorCampus(user) && campiDe(user).includes(campus);
+  return ehGestorCampus(user) && campusLiberado(campus) && campiDe(user).includes(campus);
 }
 // Tela de empresas e equipes e tela de fluxos: gestores e SENG (leitura para quem não gere).
 export function podeVerEmpresas(user) {
-  return ehSeng(user) || ehGestorCampus(user);
+  return ehSeng(user) || gestorHabilitado(user);
 }
 // Campi que o usuário enxerga no módulo: null = todos (SENG).
 export function campiVisiveis(user) {
   if (ehSeng(user) || (user && user.role === 'codir')) return null;
-  return campiDe(user);
+  return campiDe(user).filter(campusLiberado);
 }

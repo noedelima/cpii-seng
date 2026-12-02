@@ -15,7 +15,7 @@ import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PA
   idVerificacao, normalizarResposta, faltasVerificacao, resumoVerificacao, naoConformidades, podeExecutarVerificacao, ciclosPerdidos, registroNaoRealizada,
   normalizarOS, validarOS, montarOS, numeroOS, etapaAtualOS, avancarOS, devolverOS, pausarOS, retomarOS, cancelarOS, comentarOS,
   podeAbrirOS, podeConduzirOS, podePausarOS, podeCancelarOS, podeParticiparOS,
-  podeManterPadrao, podeEditarModelos, assumirConsultoria, DISCIPLINAS,
+  podeManterPadrao, podeEditarModelos, assumirConsultoria, DISCIPLINAS, definirFonteCampiLiberados, campusLiberado,
   normalizarClasse, validarClasse, normalizarFluxo, validarFluxo, normalizarLocal, validarLocal, validarAtivo, proximoCodigo } from './manut.js';
 
 const LS_KEY = 'seng-demandas-demo-v1';
@@ -61,6 +61,9 @@ class DemoProvider {
     }
     if (!this.db.manut.verificacoes) this.db.manut.verificacoes = [];   // fase 2
     if (!this.db.manut.ordens) this.db.manut.ordens = [];               // fase 3
+    // fase 5: implantação gradual — no modo demonstração, três campi já vêm habilitados
+    if (!this.db.params || !Array.isArray(this.db.params.manutCampi)) this.db.params = { ...(this.db.params || {}), manutCampi: ['CSCII', 'CTII', 'TST'] };
+    definirFonteCampiLiberados(() => this.getParams().manutCampi);
     // fase 4: a engenheira de demonstração é destacada para os padrões de todas as disciplinas
     { const eng = this.db.usuarios.find(u => u.uid === 'u-eng'); if (eng && !Array.isArray(eng.padroes)) eng.padroes = [...DISCIPLINAS]; }
   }
@@ -439,7 +442,7 @@ class DemoProvider {
   campiManut() {
     if (!this.user) return [];
     if (PAPEIS_EXTERNOS.includes(this.user.role))
-      return this.db.manut.equipes.filter(v => v.uid === this.user.uid && v.ativo !== false).map(v => v.campus);
+      return this.db.manut.equipes.filter(v => v.uid === this.user.uid && v.ativo !== false).map(v => v.campus).filter(campusLiberado);
     return campiVisiveis(this.user);
   }
   // Sem disciplina informada: basta manter padrões de alguma; com disciplina: precisa ser destacado para ela (ou ser Chefia).

@@ -4,12 +4,13 @@
 // consultorias aguardando a Engenharia. A SENG vê todos os campi; o gestor e o
 // planejador, os seus.
 // =============================================================================
-import { el, frag, select } from '../ui.js';
-import { campusNome } from '../config.js';
+import { el, frag, select, toast } from '../ui.js';
+import { CAMPI, campusNome } from '../config.js';
 import { store } from '../store.js';
-import { painelManutencao, responsavelNome, podeVerPainel } from '../manut.js';
+import { painelManutencao, responsavelNome, podeVerPainel, campiLiberados } from '../manut.js';
 
 let dias = '90';
+let selCampi = null;   // campi habilitados em edição (Chefia)
 const PERIODOS = [{ id: '30', nome: 'Últimos 30 dias' }, { id: '90', nome: 'Últimos 90 dias' }, { id: '365', nome: 'Últimos 12 meses' }];
 const pct = (v) => (v === null || v === undefined ? '—' : `${v}%`);
 
@@ -26,6 +27,20 @@ export function viewManutPainel(rerender) {
     el('div', { class: 'kpi-rotulo' }, rotulo), el('div', { class: `kpi-valor ${classe}` }, String(valor)));
   const classeNome = (id) => (classes.find(c => c.id === id) || {}).nome || 'Sem classe';
   const num = (v, alerta = false) => el('td', { class: `num${alerta && v ? ' ref-acima' : ''}` }, String(v));
+
+  // Implantação gradual (Chefia): campi em que gestores e empresas enxergam o módulo.
+  const chefia = ['chefe', 'admin'].includes(user.role);
+  if (selCampi === null) selCampi = [...campiLiberados()];
+  const implantacao = chefia ? el('section', { class: 'card' },
+    el('h2', {}, 'Implantação do módulo'),
+    el('p', { class: 'sub' }, 'O módulo de Manutenção aparece para os gestores (Prefeitura e DIAD) e para as empresas apenas nos campi marcados. A Seção de Engenharia enxerga todos. Desmarcar um campus oculta o módulo, sem apagar os dados.'),
+    el('div', { class: 'chips' }, CAMPI.map(c => el('label', { class: 'chip-check' },
+      el('input', { type: 'checkbox', checked: selCampi.includes(c.id), 'aria-label': `Habilitar ${c.nome}`,
+        onchange: (e) => { selCampi = e.target.checked ? [...new Set([...selCampi, c.id])] : selCampi.filter(x => x !== c.id); } }), ' ' + c.nome))),
+    el('div', { class: 'form-acoes' }, el('button', { class: 'btn primario', type: 'button', onclick: async () => {
+      try { await s.setParams({ manutCampi: selCampi }); selCampi = null; toast('Campi habilitados atualizados.'); rerender(); }
+      catch (e) { toast(e.message || 'Falha ao salvar.', 'erro'); }
+    } }, 'Salvar campi habilitados'))) : null;
 
   return frag(
     el('div', { class: 'hero' },
@@ -66,5 +81,6 @@ export function viewManutPainel(rerender) {
         el('tbody', {}, p.porClasse.map(c => el('tr', { class: 'sem-clique' },
           el('td', {}, classeNome(c.classe)), num(c.previstas), num(c.no_prazo + c.atraso), num(c.atraso), num(c.nao_realizada, true),
           el('td', { class: 'num' }, pct(c.cumprimento)))))))
-        : el('p', { class: 'sub' }, 'Nenhuma verificação prevista no período.')));
+        : el('p', { class: 'sub' }, 'Nenhuma verificação prevista no período.')),
+    implantacao);
 }
