@@ -21,6 +21,9 @@ import { viewChamado } from './views/chamado.js';
 import { viewManutAtivos } from './views/manut-ativos.js';
 import { viewManutModelos } from './views/manut-modelos.js';
 import { viewManutEmpresas } from './views/manut-empresas.js';
+import { viewManutClasses } from './views/manut-classes.js';
+import { viewManutLocais } from './views/manut-locais.js';
+import { viewManutFluxos } from './views/manut-fluxos.js';
 
 const main = document.getElementById('app');
 const header = document.getElementById('cabecalho');
@@ -236,6 +239,9 @@ const rotas = [
   { re: /^#\/manut\/ativos$/, view: viewManutAtivos, titulo: 'Ativos' },
   { re: /^#\/manut\/modelos$/, view: viewManutModelos, titulo: 'Modelos de verificação' },
   { re: /^#\/manut\/empresas$/, view: viewManutEmpresas, titulo: 'Empresas e equipes' },
+  { re: /^#\/manut\/locais$/, view: viewManutLocais, titulo: 'Locais do campus' },
+  { re: /^#\/manut\/classes$/, view: viewManutClasses, titulo: 'Classes de ativo' },
+  { re: /^#\/manut\/fluxos$/, view: viewManutFluxos, titulo: 'Fluxos de OS' },
 ];
 
 const TITULO_BASE = `${APP.nome} — ${APP.orgao}`;

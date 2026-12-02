@@ -1,48 +1,71 @@
 // =============================================================================
-// Portal da Engenharia — Módulo de Manutenção (ADR-005): regras de domínio
-// (tipos de ativo, periodicidades, permissões de tela e cálculo de datas).
+// Portal da Engenharia — Módulo de Manutenção (ADR-005, rev. 1): regras de domínio
+// (padrões da SENG — classes de ativo, modelos de verificação e fluxos de OS —,
+// cadastros do campus — locais e ativos —, periodicidades e permissões de tela).
 // Sem acesso a dados nem a DOM — testável em Node.
 // =============================================================================
 
 export const PAPEIS_EXTERNOS = ['planejador', 'manutencao'];
 const INTERNOS_SENG = ['engenharia', 'estagiario', 'administrativo', 'chefe', 'admin'];
 
-// --- Tipos de ativo (estrutura, instalação ou equipamento) --------------------
-// `disciplina` = área do profissional da SENG que mantém os modelos do tipo.
-export const TIPOS_ATIVO = [
-  { id: 'quadro-eletrico',   nome: 'Quadro / painel elétrico',            disciplina: 'Elétrica' },
-  { id: 'subestacao',        nome: 'Subestação / transformador',          disciplina: 'Elétrica' },
-  { id: 'gerador',           nome: 'Grupo gerador',                       disciplina: 'Elétrica' },
-  { id: 'spda',              nome: 'SPDA (para-raios e aterramento)',     disciplina: 'Elétrica' },
-  { id: 'ilum-emergencia',   nome: 'Iluminação de emergência',            disciplina: 'Elétrica' },
-  { id: 'reservatorio',      nome: 'Reservatório / caixa-d’água',         disciplina: 'Civil' },
-  { id: 'bombas',            nome: 'Bombas e pressurização',              disciplina: 'Mecânica' },
-  { id: 'rede-hidro',        nome: 'Rede hidrossanitária',                disciplina: 'Civil' },
-  { id: 'cobertura',         nome: 'Cobertura / telhado / calhas',        disciplina: 'Civil' },
-  { id: 'fachada',           nome: 'Fachada / revestimento externo',      disciplina: 'Civil' },
-  { id: 'estrutura',         nome: 'Estrutura',                           disciplina: 'Civil' },
-  { id: 'esquadrias',        nome: 'Esquadrias / portas / vidros',        disciplina: 'Arquitetura' },
-  { id: 'acessibilidade',    nome: 'Rotas e equipamentos de acessibilidade', disciplina: 'Arquitetura' },
-  { id: 'climatizacao',      nome: 'Ar-condicionado / climatização',      disciplina: 'Mecânica' },
-  { id: 'elevador',          nome: 'Elevador / plataforma elevatória',    disciplina: 'Mecânica' },
-  { id: 'exaustao',          nome: 'Exaustão / ventilação',               disciplina: 'Mecânica' },
-  { id: 'extintores',        nome: 'Extintores',                          disciplina: 'Segurança do Trabalho' },
-  { id: 'hidrantes',         nome: 'Hidrantes / mangotinhos',             disciplina: 'Segurança do Trabalho' },
-  { id: 'alarme-incendio',   nome: 'Alarme e detecção de incêndio',       disciplina: 'Segurança do Trabalho' },
-  { id: 'gas',               nome: 'Central e rede de gás',               disciplina: 'Mecânica' },
-  { id: 'outros',            nome: 'Outros',                              disciplina: null },
-];
-export const tipoAtivo = (id) => TIPOS_ATIVO.find(t => t.id === id) || null;
-export const tipoAtivoNome = (id) => (tipoAtivo(id) || {}).nome || id || '—';
-
 export const DISCIPLINAS = ['Arquitetura', 'Civil', 'Elétrica', 'Mecânica', 'Segurança do Trabalho'];
+
+const nomeDe = (lista) => (id) => (lista.find(x => x.id === id) || {}).nome || id || '—';
+
+// --- Árvores (classes de ativo, locais do campus, ativo principal) ---------------
+// Profundidade livre: cada registro aponta para o `pai` (ou null, na raiz).
+const porNome = (a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt-BR', { numeric: true });
+
+// Lista achatada em ordem de árvore, com `nivel` e `temFilhos`. Registros cujo pai
+// não existe na lista (filtrado ou excluído) sobem para a raiz — nada some da tela.
+export function emArvore(lista, ordenar = porNome) {
+  const ids = new Set(lista.map(x => x.id));
+  const filhos = new Map();
+  for (const x of lista) {
+    const p = x.pai && ids.has(x.pai) && x.pai !== x.id ? x.pai : '';
+    if (!filhos.has(p)) filhos.set(p, []);
+    filhos.get(p).push(x);
+  }
+  const saida = []; const visto = new Set();
+  const descer = (p, nivel) => {
+    for (const x of (filhos.get(p) || []).slice().sort(ordenar)) {
+      if (visto.has(x.id)) continue;
+      visto.add(x.id);
+      saida.push({ ...x, nivel, temFilhos: (filhos.get(x.id) || []).length > 0 });
+      descer(x.id, nivel + 1);
+    }
+  };
+  descer('', 0);
+  for (const x of lista) if (!visto.has(x.id)) saida.push({ ...x, nivel: 0, temFilhos: false }); // ciclo herdado
+  return saida;
+}
+// O próprio id + todos os que estão abaixo dele.
+export function descendentes(lista, id) {
+  const r = new Set([id]);
+  let mudou = true;
+  while (mudou) { mudou = false; for (const x of lista) if (x.pai && r.has(x.pai) && !r.has(x.id)) { r.add(x.id); mudou = true; } }
+  return r;
+}
+// "Bloco A › Subsolo › Sala de quadros"
+export function caminho(lista, id, sep = ' › ') {
+  const partes = []; const visto = new Set();
+  let x = lista.find(i => i.id === id);
+  while (x && !visto.has(x.id)) { visto.add(x.id); partes.unshift(x.nome); x = x.pai ? lista.find(i => i.id === x.pai) : null; }
+  return partes.join(sep);
+}
+// Opções de <select> com recuo por nível.
+export function opcoesArvore(lista) {
+  return emArvore(lista).map(x => ({ id: x.id, nome: '   '.repeat(x.nivel) + (x.nivel ? '└ ' : '') + x.nome }));
+}
 
 // --- Itens de checklist ----------------------------------------------------------
 export const TIPOS_RESPOSTA = [
   { id: 'conforme', nome: 'Conforme / Não conforme' },
   { id: 'medida',   nome: 'Medida (valor numérico)' },
+  { id: 'escolha',  nome: 'Lista de opções' },
   { id: 'texto',    nome: 'Texto livre' },
 ];
+export const respostaNome = nomeDe(TIPOS_RESPOSTA);
 
 // --- Periodicidade -------------------------------------------------------------------
 export const UNIDADES_PERIODO = [
@@ -115,58 +138,306 @@ export function fmtCnpj(v) {
   return c.length === 14 ? `${c.slice(0, 2)}.${c.slice(2, 5)}.${c.slice(5, 8)}/${c.slice(8, 12)}-${c.slice(12)}` : (v || '—');
 }
 
-// --- Normalização dos cadastros (mesma forma nos dois provedores e nas rules) -------------
+// --- Utilitários de normalização (mesma forma nos dois provedores e nas rules) -------------
 const txt = (v, max) => String(v ?? '').trim().slice(0, max);
-export const novoIdItem = () => 'i' + Math.random().toString(36).slice(2, 8);
+const num = (v) => (v === '' || v === null || v === undefined || Number.isNaN(Number(v)) ? null : Number(v));
+const inteiro = (v, min, max, padrao) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : padrao; };
+const listaOpcoes = (v) => (Array.isArray(v) ? v : String(v || '').split(';')).map(o => txt(o, 40)).filter(Boolean).slice(0, 20);
+export const novoIdItem = (p = 'i') => p + Math.random().toString(36).slice(2, 8);
 
+// =============================================================================
+// PADRÕES DA SENG
+// =============================================================================
+
+// --- Classes de ativo: a "ficha-modelo" de cada tipo de equipamento/instalação ---
+export const CRITICIDADES = [
+  { id: 'baixa', nome: 'Baixa' },
+  { id: 'media', nome: 'Média' },
+  { id: 'alta',  nome: 'Alta' },
+];
+export const criticidadeNome = nomeDe(CRITICIDADES);
+export const TIPOS_CAMPO = [
+  { id: 'texto',   nome: 'Texto' },
+  { id: 'numero',  nome: 'Número' },
+  { id: 'data',    nome: 'Data' },
+  { id: 'escolha', nome: 'Lista de opções' },
+];
+
+export function normalizarClasse(c) {
+  return {
+    nome: txt(c.nome, 120),
+    sigla: txt(c.sigla, 6).toUpperCase().replace(/[^A-Z0-9]/g, ''),
+    disciplina: DISCIPLINAS.includes(c.disciplina) ? c.disciplina : null,
+    pai: c.pai || null,
+    criticidade: CRITICIDADES.some(x => x.id === c.criticidade) ? c.criticidade : 'media',
+    descricao: txt(c.descricao, 600),
+    ativa: c.ativa !== false,
+    campos: (c.campos || []).slice(0, 30).map(f => {
+      const tipo = TIPOS_CAMPO.some(x => x.id === f.tipo) ? f.tipo : 'texto';
+      return { id: f.id || novoIdItem('f'), rotulo: txt(f.rotulo, 60), tipo,
+        unidade: tipo === 'numero' ? txt(f.unidade, 20) : '',
+        opcoes: tipo === 'escolha' ? listaOpcoes(f.opcoes) : [],
+        obrigatorio: !!f.obrigatorio };
+    }),
+    modelos: [...new Set((c.modelos || []).filter(Boolean))].slice(0, 30),
+  };
+}
+export function validarClasse(c, todas = [], id = null) {
+  if (!c.nome) return 'Informe o nome da classe.';
+  if (c.sigla.length < 2) return 'Informe a sigla (2 a 6 letras ou números) — ela compõe o código dos ativos.';
+  if (todas.some(x => x.id !== id && x.sigla === c.sigla)) return `A sigla ${c.sigla} já é usada por outra classe.`;
+  if (id && c.pai && descendentes(todas, id).has(c.pai)) return 'A classe superior não pode ser a própria classe nem uma subclasse dela.';
+  if (c.campos.some(f => !f.rotulo)) return 'Há campo da ficha sem nome.';
+  if (c.campos.some(f => f.tipo === 'escolha' && f.opcoes.length < 2)) return 'Campo do tipo lista precisa de ao menos duas opções (separe com ponto e vírgula).';
+  const rot = c.campos.map(f => f.rotulo.toLowerCase());
+  if (new Set(rot).size !== rot.length) return 'Há campos da ficha com o mesmo nome.';
+  return null;
+}
+
+// --- Modelos de verificação (checklists com periodicidade) -----------------------
 export function normalizarModelo(m) {
   return {
     nome: txt(m.nome, 120),
-    tipoAtivo: txt(m.tipoAtivo, 40),
-    disciplina: m.disciplina || null,
+    disciplina: DISCIPLINAS.includes(m.disciplina) ? m.disciplina : null,
     periodicidade: {
-      n: Math.max(1, Math.min(120, Math.round(Number(m.periodicidade?.n) || 1))),
+      n: inteiro(m.periodicidade?.n, 1, 120, 1),
       unidade: ['dia', 'mes', 'ano'].includes(m.periodicidade?.unidade) ? m.periodicidade.unidade : 'mes',
     },
     baseNormativa: txt(m.baseNormativa, 300),
     orientacoes: txt(m.orientacoes, 2000),
-    itens: (m.itens || []).slice(0, 80).map(i => ({
-      id: i.id || novoIdItem(),
-      texto: txt(i.texto, 300),
-      resposta: ['conforme', 'medida', 'texto'].includes(i.resposta) ? i.resposta : 'conforme',
-      unidade: i.resposta === 'medida' ? txt(i.unidade, 20) : '',
-      exigeFoto: !!i.exigeFoto,
-    })),
+    itens: (m.itens || []).slice(0, 80).map(i => {
+      const resposta = TIPOS_RESPOSTA.some(x => x.id === i.resposta) ? i.resposta : 'conforme';
+      return {
+        id: i.id || novoIdItem(),
+        grupo: txt(i.grupo, 60),
+        texto: txt(i.texto, 300),
+        ajuda: txt(i.ajuda, 300),
+        resposta,
+        unidade: resposta === 'medida' ? txt(i.unidade, 20) : '',
+        min: resposta === 'medida' ? num(i.min) : null,
+        max: resposta === 'medida' ? num(i.max) : null,
+        opcoes: resposta === 'escolha' ? listaOpcoes(i.opcoes) : [],
+        exigeFoto: !!i.exigeFoto,
+        geraOS: resposta === 'texto' ? false : i.geraOS !== false,
+      };
+    }),
   };
 }
 export function validarModelo(m) {
   if (!m.nome) return 'Informe o nome do modelo.';
-  if (!m.tipoAtivo) return 'Selecione o tipo de ativo.';
   if (m.itens.some(i => !i.texto)) return 'Há item de verificação sem descrição.';
+  if (m.itens.some(i => i.resposta === 'escolha' && i.opcoes.length < 2)) return 'Item do tipo lista precisa de ao menos duas opções (separe com ponto e vírgula).';
+  if (m.itens.some(i => i.min !== null && i.max !== null && i.min > i.max)) return 'Há item com faixa admissível invertida (mínimo maior que o máximo).';
+  return null;
+}
+// Faixa admissível de um item de medida → 'conforme' | 'nao_conforme' | null (sem faixa).
+export function avaliarMedida(item, valor) {
+  const v = num(valor);
+  if (v === null || (item.min === null && item.max === null) || (item.min === undefined && item.max === undefined)) return null;
+  if (item.min !== null && item.min !== undefined && v < item.min) return 'nao_conforme';
+  if (item.max !== null && item.max !== undefined && v > item.max) return 'nao_conforme';
+  return 'conforme';
+}
+export function rotuloFaixa(i) {
+  if (i.resposta !== 'medida') return '';
+  const u = i.unidade ? ' ' + i.unidade : '';
+  if (i.min !== null && i.min !== undefined && i.max !== null && i.max !== undefined) return `${i.min} a ${i.max}${u}`;
+  if (i.min !== null && i.min !== undefined) return `mín. ${i.min}${u}`;
+  if (i.max !== null && i.max !== undefined) return `máx. ${i.max}${u}`;
+  return i.unidade || '';
+}
+// Situação de exibição de uma versão de modelo.
+export function situacaoModelo(m) {
+  if (m.status === 'rascunho') return { id: 'rascunho', nome: 'Rascunho', cor: 'st-analise' };
+  if (m.status === 'arquivado') return { id: 'arquivado', nome: 'Arquivado', cor: 'st-suspenso' };
+  return m.vigente ? { id: 'vigente', nome: 'Vigente', cor: 'st-atendimento' }
+    : { id: 'substituido', nome: 'Substituído', cor: 'st-concluido' };
+}
+
+// --- Fluxos de ordem de serviço (etapas, responsáveis e prazos) -------------------
+export const TIPOS_OS = [
+  { id: 'corretiva',   nome: 'Corretiva' },
+  { id: 'preventiva',  nome: 'Preventiva (originada de verificação)' },
+  { id: 'emergencial', nome: 'Emergencial' },
+  { id: 'melhoria',    nome: 'Melhoria / adequação' },
+];
+export const tipoOSNome = nomeDe(TIPOS_OS);
+export const PRIORIDADES_OS = [
+  { id: 'baixa',   nome: 'Baixa' },
+  { id: 'media',   nome: 'Média' },
+  { id: 'alta',    nome: 'Alta' },
+  { id: 'critica', nome: 'Crítica' },
+];
+export const ACOES_ETAPA = [
+  { id: 'triagem',      nome: 'Triagem',                    responsavel: 'gestor' },
+  { id: 'planejamento', nome: 'Planejamento',               responsavel: 'planejador' },
+  { id: 'aprovacao',    nome: 'Aprovação',                  responsavel: 'gestor' },
+  { id: 'consultoria',  nome: 'Consultoria da Engenharia',  responsavel: 'engenharia' },
+  { id: 'execucao',     nome: 'Execução',                   responsavel: 'manutencao' },
+  { id: 'validacao',    nome: 'Validação do serviço',       responsavel: 'gestor' },
+  { id: 'encerramento', nome: 'Encerramento',               responsavel: 'gestor' },
+];
+export const acaoNome = nomeDe(ACOES_ETAPA);
+export const RESPONSAVEIS_ETAPA = [
+  { id: 'gestor',     nome: 'Gestor do campus (Prefeito/DIAD)' },
+  { id: 'planejador', nome: 'Planejador da empresa' },
+  { id: 'manutencao', nome: 'Equipe de manutenção' },
+  { id: 'engenharia', nome: 'Seção de Engenharia' },
+];
+export const responsavelNome = nomeDe(RESPONSAVEIS_ETAPA);
+
+const etapa = (acao, nome, prazoDias, extra = {}) => {
+  const a = ACOES_ETAPA.find(x => x.id === acao);
+  return { id: novoIdItem('e'), nome: nome || a.nome, acao, responsavel: a.responsavel, prazoDias, opcional: false, exigeEvidencia: false, ...extra };
+};
+// Ponto de partida ao criar um fluxo — a Chefia ajusta à vontade.
+export function etapasSugeridas(tipoOS) {
+  if (tipoOS === 'emergencial') return [
+    etapa('execucao', 'Atendimento imediato', 1, { exigeEvidencia: true }),
+    etapa('validacao', null, 2),
+    etapa('encerramento', null, 2),
+  ];
+  return [
+    etapa('triagem', null, 2),
+    etapa('planejamento', null, 5),
+    etapa('consultoria', null, 10, { opcional: true }),
+    etapa('aprovacao', 'Aprovação do planejamento', 3),
+    etapa('execucao', null, 15, { exigeEvidencia: true }),
+    etapa('validacao', null, 5),
+    etapa('encerramento', null, 2),
+  ];
+}
+export function normalizarFluxo(f) {
+  const p = f.prazos || {};
+  return {
+    nome: txt(f.nome, 120),
+    tipoOS: TIPOS_OS.some(x => x.id === f.tipoOS) ? f.tipoOS : '',
+    descricao: txt(f.descricao, 600),
+    situacao: ['rascunho', 'vigente', 'arquivado'].includes(f.situacao) ? f.situacao : 'rascunho',
+    prazos: Object.fromEntries(PRIORIDADES_OS.map(x => [x.id, inteiro(p[x.id], 0, 730, 0)])),
+    etapas: (f.etapas || []).slice(0, 15).map(e => {
+      const acao = ACOES_ETAPA.some(x => x.id === e.acao) ? e.acao : 'execucao';
+      return {
+        id: e.id || novoIdItem('e'),
+        nome: txt(e.nome, 80),
+        acao,
+        responsavel: acao === 'consultoria' ? 'engenharia' : (RESPONSAVEIS_ETAPA.some(x => x.id === e.responsavel) ? e.responsavel : 'gestor'),
+        prazoDias: inteiro(e.prazoDias, 0, 365, 0),
+        opcional: !!e.opcional,
+        exigeEvidencia: !!e.exigeEvidencia,
+      };
+    }),
+  };
+}
+export function validarFluxo(f) {
+  if (!f.nome) return 'Informe o nome do fluxo.';
+  if (!f.tipoOS) return 'Selecione o tipo de ordem de serviço.';
+  if (f.etapas.length < 2) return 'O fluxo precisa de ao menos duas etapas.';
+  if (f.etapas.some(e => !e.nome)) return 'Há etapa sem nome.';
+  if (!f.etapas.some(e => e.acao === 'execucao')) return 'O fluxo precisa de uma etapa de execução.';
+  const ultima = f.etapas[f.etapas.length - 1];
+  if (ultima.acao !== 'encerramento') return 'A última etapa deve ser o encerramento.';
+  if (ultima.opcional || f.etapas.find(e => e.acao === 'execucao' && !e.opcional) === undefined) return 'Execução e encerramento não podem ser opcionais.';
+  return null;
+}
+export const prazoEtapas = (f, comOpcionais = false) => (f.etapas || []).filter(e => comOpcionais || !e.opcional).reduce((s, e) => s + (e.prazoDias || 0), 0);
+export function situacaoFluxo(f) {
+  if (f.situacao === 'vigente') return { id: 'vigente', nome: 'Vigente', cor: 'st-atendimento' };
+  if (f.situacao === 'arquivado') return { id: 'arquivado', nome: 'Arquivado', cor: 'st-suspenso' };
+  return { id: 'rascunho', nome: 'Rascunho', cor: 'st-analise' };
+}
+
+// =============================================================================
+// CADASTROS DO CAMPUS
+// =============================================================================
+
+// --- Locais (árvore livre: edificação, bloco, pavimento, ambiente…) --------------
+export const TIPOS_LOCAL = [
+  { id: 'edificacao', nome: 'Edificação' },
+  { id: 'bloco',      nome: 'Bloco' },
+  { id: 'pavimento',  nome: 'Pavimento' },
+  { id: 'ala',        nome: 'Ala / setor' },
+  { id: 'ambiente',   nome: 'Ambiente' },
+  { id: 'externa',    nome: 'Área externa' },
+  { id: 'outro',      nome: 'Outro' },
+];
+export const tipoLocalNome = nomeDe(TIPOS_LOCAL);
+export function normalizarLocal(l) {
+  return {
+    campus: txt(l.campus, 8),
+    nome: txt(l.nome, 120),
+    tipo: TIPOS_LOCAL.some(x => x.id === l.tipo) ? l.tipo : 'outro',
+    codigo: txt(l.codigo, 20).toUpperCase(),
+    pai: l.pai || null,
+    obs: txt(l.obs, 600),
+  };
+}
+export function validarLocal(l, todos = [], id = null) {
+  if (!l.campus) return 'Selecione o campus.';
+  if (!l.nome) return 'Informe o nome do local.';
+  if (l.pai) {
+    const pai = todos.find(x => x.id === l.pai);
+    if (!pai || pai.campus !== l.campus) return 'O local superior precisa ser do mesmo campus.';
+    if (id && descendentes(todos, id).has(l.pai)) return 'O local superior não pode ser o próprio local nem um local dentro dele.';
+  }
+  if (todos.some(x => x.id !== id && x.campus === l.campus && (x.pai || null) === l.pai && x.nome.toLowerCase() === l.nome.toLowerCase()))
+    return 'Já existe um local com esse nome no mesmo nível.';
   return null;
 }
 
+// --- Ativos (estruturas, instalações e equipamentos) -----------------------------
+export const SITUACOES_ATIVO = [
+  { id: 'operacao',   nome: 'Em operação',   cor: 'st-atendimento' },
+  { id: 'manutencao', nome: 'Em manutenção', cor: 'st-analise' },
+  { id: 'desativado', nome: 'Desativado',    cor: 'st-suspenso' },
+];
+export const situacaoAtivo = (id) => SITUACOES_ATIVO.find(x => x.id === id) || SITUACOES_ATIVO[0];
+
 export function normalizarAtivo(a) {
+  const ficha = {};
+  for (const [k, v] of Object.entries(a.ficha || {}).slice(0, 30)) { const val = txt(v, 200); if (val) ficha[txt(k, 20)] = val; }
   return {
     campus: txt(a.campus, 8),
     nome: txt(a.nome, 120),
-    tipo: txt(a.tipo, 40),
-    local: txt(a.local, 160),
+    classe: txt(a.classe, 40),
+    codigo: txt(a.codigo, 40).toUpperCase(),
+    localId: a.localId || null,
+    localDetalhe: txt(a.localDetalhe, 160),
+    pai: a.pai || null,
+    criticidade: CRITICIDADES.some(x => x.id === a.criticidade) ? a.criticidade : 'media',
+    situacao: SITUACOES_ATIVO.some(x => x.id === a.situacao) ? a.situacao : 'operacao',
     identificacao: txt(a.identificacao, 60),
     fabricante: txt(a.fabricante, 120),
-    situacao: a.situacao === 'inativo' ? 'inativo' : 'ativo',
+    modelo: txt(a.modelo, 120),
+    serie: txt(a.serie, 80),
+    instaladoEm: a.instaladoEm ? Number(a.instaladoEm) : null,
+    garantiaAte: a.garantiaAte ? Number(a.garantiaAte) : null,
     obs: txt(a.obs, 2000),
+    ficha,
     planos: (a.planos || []).filter(p => p.familia && p.dataBase).slice(0, 12)
       .map(p => ({ familia: p.familia, dataBase: Number(p.dataBase) })),
   };
 }
-export function validarAtivo(a) {
+export function validarAtivo(a, classe = null, todos = [], id = null) {
   if (!a.campus) return 'Selecione o campus.';
+  if (!a.classe) return 'Selecione a classe do ativo.';
   if (!a.nome) return 'Informe o nome do ativo.';
-  if (!a.tipo) return 'Selecione o tipo de ativo.';
+  if (a.codigo && todos.some(x => x.id !== id && x.campus === a.campus && x.codigo === a.codigo)) return `O código ${a.codigo} já está em uso neste campus.`;
+  if (id && a.pai && descendentes(todos, id).has(a.pai)) return 'O ativo principal não pode ser o próprio ativo nem um componente dele.';
+  for (const f of (classe?.campos || [])) if (f.obrigatorio && !a.ficha[f.id]) return `Preencha “${f.rotulo}” na ficha técnica.`;
   const fams = a.planos.map(p => p.familia);
   if (new Set(fams).size !== fams.length) return 'O mesmo modelo foi associado mais de uma vez.';
   return null;
+}
+// Código automático: CAMPUS-SIGLA-NNN (sequencial por campus e classe).
+export function proximoCodigo(ativos, campus, sigla) {
+  const prefixo = `${campus}-${sigla || 'ATV'}-`;
+  let maior = 0;
+  for (const a of ativos) if (a.campus === campus && (a.codigo || '').startsWith(prefixo)) {
+    const n = parseInt(a.codigo.slice(prefixo.length), 10);
+    if (Number.isFinite(n) && n > maior) maior = n;
+  }
+  return prefixo + String(maior + 1).padStart(3, '0');
 }
 
 export function normalizarEmpresa(e) {
@@ -176,14 +447,6 @@ export function normalizarEmpresa(e) {
     nome: txt(e.nome, 160),
     contrato: { numero: txt(c.numero, 40), processoSuap: txt(c.processoSuap, 40), vigenciaFim: c.vigenciaFim ? Number(c.vigenciaFim) : null },
   };
-}
-
-// Situação de exibição de uma versão de modelo.
-export function situacaoModelo(m) {
-  if (m.status === 'rascunho') return { id: 'rascunho', nome: 'Rascunho', cor: 'st-analise' };
-  if (m.status === 'arquivado') return { id: 'arquivado', nome: 'Arquivado', cor: 'st-suspenso' };
-  return m.vigente ? { id: 'vigente', nome: 'Vigente', cor: 'st-atendimento' }
-    : { id: 'substituido', nome: 'Substituído', cor: 'st-concluido' };
 }
 
 // Datas em campos <input type="date"> (horário local, sem fuso).
@@ -208,17 +471,22 @@ export const ehSeng = (user) => !!user && INTERNOS_SENG.includes(user.role);
 export function podeVerManut(user) {
   return ehSeng(user) || ehGestorCampus(user) || ehExterno(user);
 }
-// Modelos: Engenharia, Chefia e Admin criam, editam e publicam.
+// Padrões técnicos (classes de ativo e modelos de verificação): Engenharia, Chefia e Admin.
 export function podeEditarModelos(user) {
   return !!user && ['engenharia', 'chefe', 'admin'].includes(user.role);
 }
-// Ativos, empresas e equipe de um campus: o gestor daquele campus e a Chefia/Admin.
+export const podeEditarClasses = podeEditarModelos;
+// Fluxos e prazos das ordens de serviço: Chefia e Admin.
+export function podeEditarFluxos(user) {
+  return !!user && ['chefe', 'admin'].includes(user.role);
+}
+// Locais, ativos, empresas e equipe de um campus: o gestor daquele campus e a Chefia/Admin.
 export function podeGerirCampus(user, campus) {
   if (!user || !campus) return false;
   if (['chefe', 'admin'].includes(user.role)) return true;
   return ehGestorCampus(user) && campiDe(user).includes(campus);
 }
-// Tela de empresas e equipes: gestores e SENG (leitura para quem não gere).
+// Tela de empresas e equipes e tela de fluxos: gestores e SENG (leitura para quem não gere).
 export function podeVerEmpresas(user) {
   return ehSeng(user) || ehGestorCampus(user);
 }

@@ -11,7 +11,8 @@ import { calcularTransparencia } from './calc.js';
 import { FIREBASE_CONFIG } from './firebase-config.js';
 import { seedDemo } from './seed.js';
 import { seedManut } from './manut-seed.js';
-import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS, podeGerirCampus } from './manut.js';
+import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS, podeGerirCampus,
+  normalizarClasse, validarClasse, normalizarFluxo, validarFluxo, normalizarLocal, validarLocal, validarAtivo, proximoCodigo } from './manut.js';
 
 const LS_KEY = 'seng-demandas-demo-v1';
 const LS_SESSION = 'seng-demandas-sessao-v1';
@@ -48,9 +49,9 @@ class DemoProvider {
       this._save();
     }
     // v3.0 (ADR-005): módulo de Manutenção — dados fictícios na primeira carga.
-    if (!this.db.manut) {
+    if (!this.db.manut || !this.db.manut.classes) {   // rev.1: classes, locais e fluxos
       const m = seedManut();
-      this.db.manut = { modelos: m.modelos, ativos: m.ativos, empresas: m.empresas, equipes: m.equipes };
+      this.db.manut = { classes: m.classes, modelos: m.modelos, fluxos: m.fluxos, locais: m.locais, ativos: m.ativos, empresas: m.empresas, equipes: m.equipes };
       m.usuarios.forEach(u => { if (!this.db.usuarios.some(x => x.uid === u.uid)) this.db.usuarios.push(u); });
       this._save();
     }
@@ -437,7 +438,7 @@ class DemoProvider {
   _exigeGestor(campus) { if (!podeGerirCampus(this.user, campus)) throw new Error('Somente o gestor do campus (ou a Chefia) pode alterar este cadastro.'); }
 
   listModelos() { return this.user ? this.db.manut.modelos : []; }
-  async salvarModelo(m) {
+  async salvarModelo(m, classesIds = null) {
     this._exigeSeng();
     const dados = normalizarModelo(m);
     const agora = Date.now();
@@ -445,12 +446,14 @@ class DemoProvider {
       const atual = this.db.manut.modelos.find(x => x.id === m.id);
       if (!atual || atual.status !== 'rascunho') throw new Error('Só rascunhos podem ser editados — crie uma nova versão.');
       Object.assign(atual, dados, { atualizadoEm: agora });
+      this._vincularClasses(atual.familia, classesIds);
       this._log('Modelo de verificação editado', m.id, dados.nome); this._save(); return m.id;
     }
     const familia = this._idNovo('m');
     const id = `${familia}_v1`;
     this.db.manut.modelos.push({ id, ...dados, familia, versao: 1, status: 'rascunho', vigente: false,
       autor: { uid: this.user.uid, nome: this.user.nome }, criadoEm: agora, atualizadoEm: agora });
+    this._vincularClasses(familia, classesIds);
     this._log('Modelo de verificação criado', id, dados.nome); this._save(); return id;
   }
   async publicarModelo(id) {
@@ -491,6 +494,125 @@ class DemoProvider {
     this._log('Rascunho de modelo excluído', id, m.nome); this._save();
   }
 
+  // --- Classes de ativo (padrão da SENG) ---------------------------------------
+  listClasses() { return this.user ? this.db.manut.classes : []; }
+  // Liga/desliga a família do modelo nas classes indicadas (ids = lista completa desejada).
+  _vincularClasses(familia, ids) {
+    if (!Array.isArray(ids)) return;
+    for (const c of this.db.manut.classes) {
+      const tem = (c.modelos || []).includes(familia), deve = ids.includes(c.id);
+      if (tem === deve) continue;
+      c.modelos = deve ? [...(c.modelos || []), familia] : c.modelos.filter(f => f !== familia);
+      c.atualizadoEm = Date.now();
+    }
+  }
+  async salvarClasse(c) {
+    this._exigeSeng();
+    const dados = normalizarClasse(c);
+    const erro = validarClasse(dados, this.db.manut.classes, c.id || null);
+    if (erro) throw new Error(erro);
+    const agora = Date.now();
+    if (c.id) {
+      const atual = this.db.manut.classes.find(x => x.id === c.id);
+      if (!atual) throw new Error('Classe não encontrada.');
+      Object.assign(atual, dados, { atualizadoEm: agora });
+      this._log('Classe de ativo atualizada', c.id, `${dados.sigla} · ${dados.nome}`); this._save(); return c.id;
+    }
+    const id = this._idNovo('c');
+    this.db.manut.classes.push({ id, ...dados, criadoEm: agora, atualizadoEm: agora });
+    this._log('Classe de ativo criada', id, `${dados.sigla} · ${dados.nome}`); this._save(); return id;
+  }
+  async excluirClasse(id) {
+    this._exigeChefia();
+    if (this.db.manut.classes.some(x => x.pai === id)) throw new Error('A classe tem subclasses — exclua ou mova as subclasses primeiro.');
+    if (this.db.manut.ativos.some(a => a.classe === id)) throw new Error('Há ativos cadastrados nesta classe — torne-a indisponível em vez de excluir.');
+    const c = this.db.manut.classes.find(x => x.id === id);
+    this.db.manut.classes = this.db.manut.classes.filter(x => x.id !== id);
+    this._log('Classe de ativo excluída', id, c ? c.nome : ''); this._save();
+  }
+
+  // --- Fluxos de ordem de serviço (padrão da Chefia) ---------------------------
+  _exigeChefia() { if (!['chefe', 'admin'].includes(this.user?.role)) throw new Error('Somente a Chefia da Seção de Engenharia pode fazer esta alteração.'); }
+  listFluxos() { return this.user ? this.db.manut.fluxos : []; }
+  async salvarFluxo(f) {
+    this._exigeChefia();
+    const dados = normalizarFluxo(f);
+    const erro = validarFluxo(dados);
+    if (erro) throw new Error(erro);
+    const agora = Date.now();
+    if (f.id) {
+      const atual = this.db.manut.fluxos.find(x => x.id === f.id);
+      if (!atual) throw new Error('Fluxo não encontrado.');
+      Object.assign(atual, dados, { situacao: atual.situacao, atualizadoEm: agora }); // a situação muda só por publicar/arquivar
+      this._log('Fluxo de OS atualizado', f.id, dados.nome); this._save(); return f.id;
+    }
+    const id = this._idNovo('f');
+    this.db.manut.fluxos.push({ id, ...dados, situacao: 'rascunho', criadoEm: agora, atualizadoEm: agora });
+    this._log('Fluxo de OS criado', id, dados.nome); this._save(); return id;
+  }
+  async publicarFluxo(id) {
+    this._exigeChefia();
+    const f = this.db.manut.fluxos.find(x => x.id === id);
+    if (!f) throw new Error('Fluxo não encontrado.');
+    const erro = validarFluxo(normalizarFluxo(f));
+    if (erro) throw new Error(erro);
+    const agora = Date.now();
+    this.db.manut.fluxos.forEach(x => { if (x.tipoOS === f.tipoOS && x.situacao === 'vigente' && x.id !== id) { x.situacao = 'arquivado'; x.atualizadoEm = agora; } });
+    Object.assign(f, { situacao: 'vigente', atualizadoEm: agora });
+    this._log('Fluxo de OS tornado vigente', id, f.nome); this._save();
+  }
+  async arquivarFluxo(id) {
+    this._exigeChefia();
+    const f = this.db.manut.fluxos.find(x => x.id === id);
+    if (!f) throw new Error('Fluxo não encontrado.');
+    Object.assign(f, { situacao: 'arquivado', atualizadoEm: Date.now() });
+    this._log('Fluxo de OS arquivado', id, f.nome); this._save();
+  }
+  async excluirFluxo(id) {
+    this._exigeChefia();
+    const f = this.db.manut.fluxos.find(x => x.id === id);
+    if (!f) return;
+    if (f.situacao === 'vigente') throw new Error('Fluxo vigente não pode ser excluído — arquive-o antes.');
+    this.db.manut.fluxos = this.db.manut.fluxos.filter(x => x.id !== id);
+    this._log('Fluxo de OS excluído', id, f.nome); this._save();
+  }
+
+  // --- Locais do campus (árvore livre) -----------------------------------------
+  listLocais() {
+    const vis = this.campiManut();
+    return vis === null ? this.db.manut.locais : this.db.manut.locais.filter(l => vis.includes(l.campus));
+  }
+  async salvarLocal(l) {
+    const dados = normalizarLocal(l);
+    const agora = Date.now();
+    if (l.id) {
+      const atual = this.db.manut.locais.find(x => x.id === l.id);
+      if (!atual) throw new Error('Local não encontrado.');
+      this._exigeGestor(atual.campus);
+      dados.campus = atual.campus; // o local não muda de campus
+      const erro = validarLocal(dados, this.db.manut.locais, l.id);
+      if (erro) throw new Error(erro);
+      Object.assign(atual, dados, { atualizadoEm: agora });
+      this._log('Local atualizado', l.id, `${atual.campus} · ${dados.nome}`); this._save(); return l.id;
+    }
+    this._exigeGestor(dados.campus);
+    const erro = validarLocal(dados, this.db.manut.locais, null);
+    if (erro) throw new Error(erro);
+    const id = this._idNovo('l');
+    this.db.manut.locais.push({ id, ...dados, criadoEm: agora, atualizadoEm: agora });
+    this._log('Local cadastrado', id, `${dados.campus} · ${dados.nome}`); this._save(); return id;
+  }
+  async excluirLocal(id) {
+    const l = this.db.manut.locais.find(x => x.id === id);
+    if (!l) return;
+    this._exigeGestor(l.campus);
+    if (this.db.manut.locais.some(x => x.pai === id)) throw new Error('Este local contém outros locais — exclua ou mova os de dentro primeiro.');
+    if (this.db.manut.ativos.some(a => a.localId === id)) throw new Error('Há ativos neste local — mova-os antes de excluir.');
+    this.db.manut.locais = this.db.manut.locais.filter(x => x.id !== id);
+    this._log('Local excluído', id, `${l.campus} · ${l.nome}`); this._save();
+  }
+
+  // --- Ativos -------------------------------------------------------------------
   listAtivos() {
     const vis = this.campiManut();
     return vis === null ? this.db.manut.ativos : this.db.manut.ativos.filter(a => vis.includes(a.campus));
@@ -498,20 +620,26 @@ class DemoProvider {
   async salvarAtivo(a) {
     const dados = normalizarAtivo(a);
     const agora = Date.now();
-    if (a.id) {
-      const atual = this.db.manut.ativos.find(x => x.id === a.id);
-      if (!atual) throw new Error('Ativo não encontrado.');
-      this._exigeGestor(atual.campus);
-      Object.assign(atual, dados, { campus: atual.campus, atualizadoEm: agora });
-      this._log('Ativo atualizado', a.id, `${atual.campus} · ${dados.nome}`); this._save(); return a.id;
-    }
+    const atual = a.id ? this.db.manut.ativos.find(x => x.id === a.id) : null;
+    if (a.id && !atual) throw new Error('Ativo não encontrado.');
+    if (atual) dados.campus = atual.campus; // o ativo não muda de campus
     this._exigeGestor(dados.campus);
+    const classe = this.db.manut.classes.find(c => c.id === dados.classe) || null;
+    if (dados.classe && !classe) throw new Error('Classe de ativo não encontrada.');
+    if (!dados.codigo && classe && dados.campus) dados.codigo = proximoCodigo(this.db.manut.ativos, dados.campus, classe.sigla);
+    const erro = validarAtivo(dados, classe, this.db.manut.ativos, a.id || null);
+    if (erro) throw new Error(erro);
+    if (atual) {
+      Object.assign(atual, dados, { atualizadoEm: agora });
+      this._log('Ativo atualizado', a.id, `${atual.campus} · ${dados.codigo} · ${dados.nome}`); this._save(); return a.id;
+    }
     const id = this._idNovo('a');
     this.db.manut.ativos.push({ id, ...dados, criadoEm: agora, atualizadoEm: agora, criadoPor: this.user.uid });
-    this._log('Ativo cadastrado', id, `${dados.campus} · ${dados.nome}`); this._save(); return id;
+    this._log('Ativo cadastrado', id, `${dados.campus} · ${dados.codigo} · ${dados.nome}`); this._save(); return id;
   }
   async excluirAtivo(id) {
-    if (!['chefe', 'admin'].includes(this.user?.role)) throw new Error('Somente a Chefia exclui ativos — o campus pode inativá-los.');
+    if (!['chefe', 'admin'].includes(this.user?.role)) throw new Error('Somente a Chefia exclui ativos — o campus pode desativá-los.');
+    if (this.db.manut.ativos.some(x => x.pai === id)) throw new Error('Este ativo tem componentes vinculados — desvincule-os primeiro.');
     this.db.manut.ativos = this.db.manut.ativos.filter(x => x.id !== id);
     this._log('Ativo excluído', id); this._save();
   }

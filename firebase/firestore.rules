@@ -497,7 +497,7 @@ service cloud.firestore {
         && m.versao is int && m.versao >= 1
         && m.status in ['rascunho', 'publicado', 'arquivado']
         && m.vigente is bool
-        && m.tipoAtivo is string && m.tipoAtivo.size() <= 40
+        && (!('tipoAtivo' in m) || m.tipoAtivo is string)
         && m.periodicidade is map
         && m.periodicidade.n is int && m.periodicidade.n >= 1 && m.periodicidade.n <= 120
         && m.periodicidade.unidade in ['dia', 'mes', 'ano']
@@ -524,12 +524,14 @@ service cloud.firestore {
     function ativoValido(a) {
       return a.campus is string && a.campus.size() > 0 && a.campus.size() <= 8
         && a.nome is string && a.nome.size() > 0 && a.nome.size() <= 120
-        && a.tipo is string && a.tipo.size() > 0 && a.tipo.size() <= 40
-        && a.situacao in ['ativo', 'inativo']
-        && (!('local' in a) || (a.local is string && a.local.size() <= 160))
-        && (!('identificacao' in a) || (a.identificacao is string && a.identificacao.size() <= 60))
-        && (!('fabricante' in a) || (a.fabricante is string && a.fabricante.size() <= 120))
-        && (!('obs' in a) || (a.obs is string && a.obs.size() <= 2000))
+        && a.classe is string && a.classe.size() > 0 && a.classe.size() <= 40
+        && a.situacao in ['operacao', 'manutencao', 'desativado']
+        && a.criticidade in ['baixa', 'media', 'alta']
+        && a.get('codigo', '') is string && a.get('codigo', '').size() <= 40
+        && (a.get('localId', null) == null || a.localId is string)
+        && (a.get('pai', null) == null || a.pai is string)
+        && a.get('obs', '') is string && a.get('obs', '').size() <= 2000
+        && a.get('ficha', {}) is map
         && a.planos is list && a.planos.size() <= 12;
     }
     match /ativos/{id} {
@@ -539,8 +541,67 @@ service cloud.firestore {
         && (isChefe() || isCampusDe(request.resource.data.campus));
       allow update: if ativoValido(request.resource.data)
         && request.resource.data.campus == resource.data.campus
+        && request.resource.data.get('pai', null) != id
         && (isChefe() || isCampusDe(resource.data.campus));
       allow delete: if isChefe();
+    }
+
+    // ---------- classes de ativo (padrão da SENG) — todos os perfis leem.
+    // A classe define sigla, criticidade, campos da ficha e modelos aplicáveis.
+    function classeValida(c) {
+      return c.nome is string && c.nome.size() > 0 && c.nome.size() <= 120
+        && c.sigla is string && c.sigla.matches('^[A-Z0-9]{2,6}$')
+        && c.criticidade in ['baixa', 'media', 'alta']
+        && c.ativa is bool
+        && (c.get('pai', null) == null || c.pai is string)
+        && c.campos is list && c.campos.size() <= 30
+        && c.modelos is list && c.modelos.size() <= 30;
+    }
+    match /manutClasses/{id} {
+      allow read: if ativo();
+      allow create: if isEng() && classeValida(request.resource.data);
+      allow update: if isEng() && classeValida(request.resource.data)
+        && request.resource.data.get('pai', null) != id;
+      allow delete: if isChefe();
+    }
+
+    // ---------- fluxos de ordem de serviço (etapas, responsáveis e prazos) —
+    // só a Chefia mantém; todos os perfis leem. Fluxo vigente não é excluído.
+    function fluxoValido(f) {
+      return f.nome is string && f.nome.size() > 0 && f.nome.size() <= 120
+        && f.tipoOS in ['corretiva', 'preventiva', 'emergencial', 'melhoria']
+        && f.situacao in ['rascunho', 'vigente', 'arquivado']
+        && f.prazos is map
+        && f.etapas is list && f.etapas.size() <= 15
+        && (f.situacao != 'vigente' || f.etapas.size() >= 2);
+    }
+    match /manutFluxos/{id} {
+      allow read: if ativo();
+      allow create: if isChefe() && fluxoValido(request.resource.data)
+        && request.resource.data.situacao == 'rascunho';
+      allow update: if isChefe() && fluxoValido(request.resource.data);
+      allow delete: if isChefe() && resource.data.situacao != 'vigente';
+    }
+
+    // ---------- locais do campus (árvore de profundidade livre) — por campus
+    function localValido(l) {
+      return l.campus is string && l.campus.size() > 0 && l.campus.size() <= 8
+        && l.nome is string && l.nome.size() > 0 && l.nome.size() <= 120
+        && l.tipo in ['edificacao', 'bloco', 'pavimento', 'ala', 'ambiente', 'externa', 'outro']
+        && (l.get('pai', null) == null || l.pai is string)
+        && l.get('codigo', '') is string && l.get('codigo', '').size() <= 20
+        && l.get('obs', '') is string && l.get('obs', '').size() <= 600;
+    }
+    match /locais/{id} {
+      allow read: if isInterno() || isApoio()
+        || (resource != null && (isCampusDe(resource.data.campus) || isExternoDe(resource.data.campus)));
+      allow create: if localValido(request.resource.data)
+        && (isChefe() || isCampusDe(request.resource.data.campus));
+      allow update: if localValido(request.resource.data)
+        && request.resource.data.campus == resource.data.campus
+        && request.resource.data.get('pai', null) != id
+        && (isChefe() || isCampusDe(resource.data.campus));
+      allow delete: if isChefe() || isCampusDe(resource.data.campus);
     }
 
     // ---------- empresas de manutenção — id = CNPJ (unicidade). O gestor só

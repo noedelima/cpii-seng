@@ -5,7 +5,8 @@
 // =============================================================================
 import { api, apiLigada } from './api.js';
 import { CATEGORIAS_CHAMADO, STATUS_CHAMADO_ABERTO, slaChamado, PARAMS_DEFAULT, roleNome } from './config.js';
-import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS } from './manut.js';
+import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS,
+  normalizarClasse, validarClasse, normalizarFluxo, validarFluxo, normalizarLocal, validarLocal, validarAtivo, proximoCodigo } from './manut.js';
 import { calcularTransparencia } from './calc.js';
 
 const FB = 'https://www.gstatic.com/firebasejs/10.12.2';
@@ -26,7 +27,7 @@ export class FirebaseProvider {
     this._chamados = [];
     this._entradas = [];
     // Módulo de Manutenção (v3.0)
-    this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = [];
+    this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = []; this._classes = []; this._locais = []; this._fluxos = [];
     this._params = null;
     // v1.31 (#1): ficha pública (/publicas) + documentos completos autorizados.
     this._publicas = {};
@@ -107,7 +108,7 @@ export class FirebaseProvider {
           this._internas = {}; this._profissionais = []; this._usuarios = []; this._tarefas = [];
           this._notificacoes = []; this._diretorio = []; this._chamados = []; this._entradas = [];
           this._completas = {}; this._veTodasDemandas = false; this._agenda = null;
-          this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = [];
+          this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = []; this._classes = []; this._locais = []; this._fluxos = [];
           this._mesclarDemandas();
         }
         this._emit();
@@ -713,12 +714,16 @@ export class FirebaseProvider {
     };
     ouvir(fs.collection(this.db, 'manutModelos'), (l) => { this._modelos = l; }, 'manutModelos');
     ouvir(fs.collection(this.db, 'empresas'), (l) => { this._empresas = l; }, 'empresas');
+    ouvir(fs.collection(this.db, 'manutClasses'), (l) => { this._classes = l; }, 'manutClasses');
+    ouvir(fs.collection(this.db, 'manutFluxos'), (l) => { this._fluxos = l; }, 'manutFluxos');
     if (internos.includes(rl)) {
       ouvir(fs.collection(this.db, 'ativos'), (l) => { this._ativos = l; }, 'ativos');
+      ouvir(fs.collection(this.db, 'locais'), (l) => { this._locais = l; }, 'locais');
       ouvir(fs.collection(this.db, 'equipes'), (l) => { this._equipes = l; }, 'equipes');
     } else if (rl === 'campus') {
       const campi = (Array.isArray(this.user.campi) && this.user.campi.length) ? this.user.campi : (this.user.campus ? [this.user.campus] : []);
       porCampi('ativos', campi, (l) => { this._ativos = l; });
+      porCampi('locais', campi, (l) => { this._locais = l; });
       porCampi('equipes', campi, (l) => { this._equipes = l; });
     } else {
       // Pessoa externa: os campi vêm dos vínculos ativos; os ativos são reassinados quando mudam.
@@ -730,7 +735,7 @@ export class FirebaseProvider {
         if (campi.join() === atual) return;
         atual = campi.join();
         uns.forEach(fn => fn());
-        uns = porCampi('ativos', campi, (x) => { this._ativos = x; });
+        uns = [...porCampi('ativos', campi, (x) => { this._ativos = x; }), ...porCampi('locais', campi, (x) => { this._locais = x; })];
       }, 'equipes');
     }
   }
@@ -752,22 +757,22 @@ export class FirebaseProvider {
 
   // --- Modelos de verificação ---------------------------------------------------
   listModelos() { return this.user ? this._modelos : []; }
-  async salvarModelo(m) {
+  async salvarModelo(m, classesIds = null) {
     const dados = normalizarModelo(m);
     const agora = Date.now();
     if (m.id) {
       const atual = this._modelos.find(x => x.id === m.id);
       if (!atual || atual.status !== 'rascunho') throw new Error('Só rascunhos podem ser editados — crie uma nova versão.');
-      await this._loteComLog((lote, doc) => lote.update(doc('manutModelos', m.id), { ...dados, atualizadoEm: agora }),
+      await this._loteComLog((lote, doc) => { lote.update(doc('manutModelos', m.id), { ...dados, atualizadoEm: agora }); this._vincularClasses(lote, doc, atual.familia, classesIds, agora); },
         'Modelo de verificação editado', m.id, dados.nome);
       return m.id;
     }
     const familia = this._idNovo('m');
     const id = `${familia}_v1`;
-    await this._loteComLog((lote, doc) => lote.set(doc('manutModelos', id), {
+    await this._loteComLog((lote, doc) => { this._vincularClasses(lote, doc, familia, classesIds, agora); lote.set(doc('manutModelos', id), {
       ...dados, familia, versao: 1, status: 'rascunho', vigente: false,
       autor: { uid: this.user.uid, nome: this.user.nome || '' }, criadoEm: agora, atualizadoEm: agora,
-    }), 'Modelo de verificação criado', id, dados.nome);
+    }); }, 'Modelo de verificação criado', id, dados.nome);
     return id;
   }
   async publicarModelo(id) {
@@ -808,23 +813,142 @@ export class FirebaseProvider {
   }
 
   // --- Ativos ------------------------------------------------------------------------
+  // --- Classes de ativo (padrão da SENG) ---------------------------------------
+  listClasses() { return this.user ? this._classes : []; }
+  // Liga/desliga a família do modelo nas classes indicadas, no MESMO lote do modelo.
+  _vincularClasses(lote, doc, familia, ids, agora) {
+    if (!Array.isArray(ids)) return;
+    for (const c of this._classes) {
+      const tem = (c.modelos || []).includes(familia), deve = ids.includes(c.id);
+      if (tem === deve) continue;
+      lote.update(doc('manutClasses', c.id), {
+        modelos: deve ? [...(c.modelos || []), familia] : c.modelos.filter(f => f !== familia), atualizadoEm: agora });
+    }
+  }
+  async salvarClasse(c) {
+    const dados = normalizarClasse(c);
+    const erro = validarClasse(dados, this._classes, c.id || null);
+    if (erro) throw new Error(erro);
+    const agora = Date.now();
+    if (c.id) {
+      await this._loteComLog((lote, doc) => lote.update(doc('manutClasses', c.id), { ...dados, atualizadoEm: agora }),
+        'Classe de ativo atualizada', c.id, `${dados.sigla} · ${dados.nome}`);
+      return c.id;
+    }
+    const id = this._idNovo('c');
+    await this._loteComLog((lote, doc) => lote.set(doc('manutClasses', id), { ...dados, criadoEm: agora, atualizadoEm: agora, criadoPor: this.user.uid }),
+      'Classe de ativo criada', id, `${dados.sigla} · ${dados.nome}`);
+    return id;
+  }
+  async excluirClasse(id) {
+    if (this._classes.some(x => x.pai === id)) throw new Error('A classe tem subclasses — exclua ou mova as subclasses primeiro.');
+    if (this._ativos.some(a => a.classe === id)) throw new Error('Há ativos cadastrados nesta classe — torne-a indisponível em vez de excluir.');
+    const c = this._classes.find(x => x.id === id);
+    await this._loteComLog((lote, doc) => lote.delete(doc('manutClasses', id)), 'Classe de ativo excluída', id, c ? c.nome : '');
+  }
+
+  // --- Fluxos de ordem de serviço (padrão da Chefia) ---------------------------
+  listFluxos() { return this.user ? this._fluxos : []; }
+  async salvarFluxo(f) {
+    const dados = normalizarFluxo(f);
+    const erro = validarFluxo(dados);
+    if (erro) throw new Error(erro);
+    const agora = Date.now();
+    if (f.id) {
+      const atual = this._fluxos.find(x => x.id === f.id);
+      if (!atual) throw new Error('Fluxo não encontrado.');
+      await this._loteComLog((lote, doc) => lote.update(doc('manutFluxos', f.id), { ...dados, situacao: atual.situacao, atualizadoEm: agora }),
+        'Fluxo de OS atualizado', f.id, dados.nome);
+      return f.id;
+    }
+    const id = this._idNovo('f');
+    await this._loteComLog((lote, doc) => lote.set(doc('manutFluxos', id), { ...dados, situacao: 'rascunho', criadoEm: agora, atualizadoEm: agora, criadoPor: this.user.uid }),
+      'Fluxo de OS criado', id, dados.nome);
+    return id;
+  }
+  async publicarFluxo(id) {
+    const f = this._fluxos.find(x => x.id === id);
+    if (!f) throw new Error('Fluxo não encontrado.');
+    const erro = validarFluxo(normalizarFluxo(f));
+    if (erro) throw new Error(erro);
+    const agora = Date.now();
+    const anteriores = this._fluxos.filter(x => x.tipoOS === f.tipoOS && x.situacao === 'vigente' && x.id !== id);
+    await this._loteComLog((lote, doc) => {
+      lote.update(doc('manutFluxos', id), { situacao: 'vigente', atualizadoEm: agora });
+      anteriores.forEach(a => lote.update(doc('manutFluxos', a.id), { situacao: 'arquivado', atualizadoEm: agora }));
+    }, 'Fluxo de OS tornado vigente', id, f.nome);
+  }
+  async arquivarFluxo(id) {
+    const f = this._fluxos.find(x => x.id === id);
+    if (!f) throw new Error('Fluxo não encontrado.');
+    await this._loteComLog((lote, doc) => lote.update(doc('manutFluxos', id), { situacao: 'arquivado', atualizadoEm: Date.now() }),
+      'Fluxo de OS arquivado', id, f.nome);
+  }
+  async excluirFluxo(id) {
+    const f = this._fluxos.find(x => x.id === id);
+    if (!f) return;
+    if (f.situacao === 'vigente') throw new Error('Fluxo vigente não pode ser excluído — arquive-o antes.');
+    await this._loteComLog((lote, doc) => lote.delete(doc('manutFluxos', id)), 'Fluxo de OS excluído', id, f.nome);
+  }
+
+  // --- Locais do campus (árvore livre) -----------------------------------------
+  listLocais() { return this.user ? this._locais : []; }
+  async salvarLocal(l) {
+    const dados = normalizarLocal(l);
+    const agora = Date.now();
+    if (l.id) {
+      const atual = this._locais.find(x => x.id === l.id);
+      if (!atual) throw new Error('Local não encontrado.');
+      dados.campus = atual.campus; // o local não muda de campus
+      const erro = validarLocal(dados, this._locais, l.id);
+      if (erro) throw new Error(erro);
+      const { campus: _c, ...semCampus } = dados;
+      await this._loteComLog((lote, doc) => lote.update(doc('locais', l.id), { ...semCampus, atualizadoEm: agora }),
+        'Local atualizado', l.id, `${atual.campus} · ${dados.nome}`);
+      return l.id;
+    }
+    const erro = validarLocal(dados, this._locais, null);
+    if (erro) throw new Error(erro);
+    const id = this._idNovo('l');
+    await this._loteComLog((lote, doc) => lote.set(doc('locais', id), { ...dados, criadoEm: agora, atualizadoEm: agora, criadoPor: this.user.uid }),
+      'Local cadastrado', id, `${dados.campus} · ${dados.nome}`);
+    return id;
+  }
+  async excluirLocal(id) {
+    const l = this._locais.find(x => x.id === id);
+    if (!l) return;
+    if (this._locais.some(x => x.pai === id)) throw new Error('Este local contém outros locais — exclua ou mova os de dentro primeiro.');
+    if (this._ativos.some(a => a.localId === id)) throw new Error('Há ativos neste local — mova-os antes de excluir.');
+    await this._loteComLog((lote, doc) => lote.delete(doc('locais', id)), 'Local excluído', id, `${l.campus} · ${l.nome}`);
+  }
+
+  // --- Ativos ------------------------------------------------------------------------
   listAtivos() { return this.user ? this._ativos : []; }
   async salvarAtivo(a) {
     const dados = normalizarAtivo(a);
     const agora = Date.now();
-    if (a.id) {
-      const { campus: _c, ...semCampus } = dados; // o campus do ativo não muda
+    const atual = a.id ? this._ativos.find(x => x.id === a.id) : null;
+    if (a.id && !atual) throw new Error('Ativo não encontrado.');
+    if (atual) dados.campus = atual.campus; // o campus do ativo não muda
+    const classe = this._classes.find(c => c.id === dados.classe) || null;
+    if (dados.classe && !classe) throw new Error('Classe de ativo não encontrada.');
+    if (!dados.codigo && classe && dados.campus) dados.codigo = proximoCodigo(this._ativos, dados.campus, classe.sigla);
+    const erro = validarAtivo(dados, classe, this._ativos, a.id || null);
+    if (erro) throw new Error(erro);
+    if (atual) {
+      const { campus: _c, ...semCampus } = dados;
       await this._loteComLog((lote, doc) => lote.update(doc('ativos', a.id), { ...semCampus, atualizadoEm: agora }),
-        'Ativo atualizado', a.id, `${dados.campus} · ${dados.nome}`);
+        'Ativo atualizado', a.id, `${dados.campus} · ${dados.codigo} · ${dados.nome}`);
       return a.id;
     }
     const id = this._idNovo('a');
     await this._loteComLog((lote, doc) => lote.set(doc('ativos', id), { ...dados, criadoEm: agora, atualizadoEm: agora, criadoPor: this.user.uid }),
-      'Ativo cadastrado', id, `${dados.campus} · ${dados.nome}`);
+      'Ativo cadastrado', id, `${dados.campus} · ${dados.codigo} · ${dados.nome}`);
     return id;
   }
   async excluirAtivo(id) {
     const a = this._ativos.find(x => x.id === id);
+    if (this._ativos.some(x => x.pai === id)) throw new Error('Este ativo tem componentes vinculados — desvincule-os primeiro.');
     await this._loteComLog((lote, doc) => lote.delete(doc('ativos', id)), 'Ativo excluído', id, a ? `${a.campus} · ${a.nome}` : '');
   }
 
