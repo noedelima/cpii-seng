@@ -64,6 +64,30 @@ service firebase.storage {
       allow delete: if isSeng()
                     || (isCampusDe(campus) && enviadoPorMim() && campusPodeMexer(registro('entradas', id)));
     }
+    // v3.0 (ADR-005, fase 2) — fotos das VERIFICAÇÕES de manutenção em
+    // verificacoes/{campus}/{id}/{arquivo}. Enviam: a pessoa externa com VÍNCULO
+    // ativo no campus (/equipes/{campus}_{uid}), o gestor do campus e a Chefia —
+    // só imagem, e só enquanto a verificação está em andamento. Cada um remove
+    // apenas o que enviou; a Chefia remove qualquer foto.
+    function isExternoDe(c) {
+      return papel() in ['planejador', 'manutencao']
+          && firestore.exists(/databases/(default)/documents/equipes/$(c + '_' + request.auth.uid))
+          && firestore.get(/databases/(default)/documents/equipes/$(c + '_' + request.auth.uid)).data.get('ativo', true) != false;
+    }
+    function executaEm(c) { return papel() in ['chefe', 'admin'] || isCampusDe(c) || isExternoDe(c); }
+    function verifAberta(id, c) {
+      return registro('verificacoes', id).get('campus', '') == c
+          && registro('verificacoes', id).get('status', '') == 'andamento';
+    }
+    match /verificacoes/{campus}/{id}/{arquivo} {
+      allow read:   if isInterno() || isCampusDe(campus) || isExternoDe(campus);
+      allow create: if envioOk()
+                    && request.resource.contentType.matches('image/(jpeg|png|webp|heic|heif)')
+                    && executaEm(campus) && verifAberta(id, campus);
+      allow update: if false;
+      allow delete: if papel() in ['chefe', 'admin']
+                    || (executaEm(campus) && enviadoPorMim() && verifAberta(id, campus));
+    }
     // Caminhos LEGADOS (até a v1.31): somente leitura; remoção pela SENG técnica.
     // Os itens continuam referenciados nos anexos das entradas (path/url).
     match /chamados/{campus}/{chamadoId}/{arquivo} {

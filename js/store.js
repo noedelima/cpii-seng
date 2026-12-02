@@ -12,6 +12,7 @@ import { FIREBASE_CONFIG } from './firebase-config.js';
 import { seedDemo } from './seed.js';
 import { seedManut } from './manut-seed.js';
 import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS, podeGerirCampus,
+  idVerificacao, normalizarResposta, faltasVerificacao, resumoVerificacao, naoConformidades, podeExecutarVerificacao,
   normalizarClasse, validarClasse, normalizarFluxo, validarFluxo, normalizarLocal, validarLocal, validarAtivo, proximoCodigo } from './manut.js';
 
 const LS_KEY = 'seng-demandas-demo-v1';
@@ -55,6 +56,7 @@ class DemoProvider {
       m.usuarios.forEach(u => { if (!this.db.usuarios.some(x => x.uid === u.uid)) this.db.usuarios.push(u); });
       this._save();
     }
+    if (!this.db.manut.verificacoes) this.db.manut.verificacoes = [];   // fase 2
   }
   _entrada(id) { return this.db.entradas.find(e => e.id === id) || null; }
   static vistaDemanda(e) { return { ...e, chamadoOrigem: e.statusChamado ? e.id : undefined }; }
@@ -643,6 +645,66 @@ class DemoProvider {
     this.db.manut.ativos = this.db.manut.ativos.filter(x => x.id !== id);
     this._log('Ativo excluído', id); this._save();
   }
+
+  // --- Verificações (fase 2): agenda e execução dos checklists -------------------
+  _exigeExecutor(campus) {
+    if (!podeExecutarVerificacao(this.user, campus, this.campiManut())) throw new Error('Sem permissão para executar verificações neste campus.');
+  }
+  listVerificacoes() {
+    const vis = this.campiManut();
+    return vis === null ? this.db.manut.verificacoes : this.db.manut.verificacoes.filter(v => vis.includes(v.campus));
+  }
+  async iniciarVerificacao({ ativoId, familia, k, prevista }) {
+    const ativo = this.db.manut.ativos.find(a => a.id === ativoId);
+    if (!ativo) throw new Error('Ativo não encontrado.');
+    this._exigeExecutor(ativo.campus);
+    const modelo = this.db.manut.modelos.find(m => m.familia === familia && m.vigente);
+    if (!modelo) throw new Error('O modelo de verificação não tem versão vigente.');
+    const id = idVerificacao(ativoId, familia, k);
+    if (this.db.manut.verificacoes.some(v => v.id === id)) return id;   // já iniciada por outra pessoa: continua a mesma
+    const agora = Date.now();
+    this.db.manut.verificacoes.push({ id, campus: ativo.campus, ativoId, ativoNome: ativo.nome, ativoCodigo: ativo.codigo || '', classe: ativo.classe, localId: ativo.localId || null,
+      familia, modeloId: modelo.id, modeloNome: modelo.nome, k, prevista, status: 'andamento', respostas: {}, obsGeral: '',
+      iniciadaEm: agora, iniciadaPor: { uid: this.user.uid, nome: this.user.nome || '', role: this.user.role }, atualizadoEm: agora });
+    this._log('Verificação iniciada', id, `${ativo.campus} · ${ativo.codigo || ativo.nome} · ${modelo.nome}`); this._save(); return id;
+  }
+  _verificacaoAberta(id) {
+    const v = this.db.manut.verificacoes.find(x => x.id === id);
+    if (!v) throw new Error('Verificação não encontrada.');
+    if (v.status !== 'andamento') throw new Error('Verificação já concluída — não pode mais ser alterada.');
+    this._exigeExecutor(v.campus);
+    const modelo = this.db.manut.modelos.find(m => m.id === v.modeloId);
+    if (!modelo) throw new Error('Modelo da verificação não encontrado.');
+    return { v, modelo };
+  }
+  async responderItem(id, itemId, resposta) {
+    const { v, modelo } = this._verificacaoAberta(id);
+    const item = modelo.itens.find(i => i.id === itemId);
+    if (!item) throw new Error('Item não encontrado no modelo.');
+    v.respostas[itemId] = { ...normalizarResposta(item, resposta), por: this.user.uid, em: Date.now() };
+    v.atualizadoEm = Date.now();
+    this._save();
+  }
+  async concluirVerificacao(id, obsGeral = '') {
+    const { v, modelo } = this._verificacaoAberta(id);
+    const faltas = faltasVerificacao(modelo, v.respostas);
+    if (faltas.length) throw new Error(`Faltam ${faltas.length} ponto(s) para concluir. ${faltas[0]}`);
+    const agora = Date.now();
+    const resumo = resumoVerificacao(modelo, v.respostas);
+    Object.assign(v, { status: 'concluida', obsGeral: String(obsGeral || '').trim().slice(0, 1000), resumo, pendencias: naoConformidades(modelo, v.respostas),
+      concluidaEm: agora, concluidaPor: { uid: this.user.uid, nome: this.user.nome || '', role: this.user.role }, atualizadoEm: agora });
+    this._log('Verificação concluída', id, `${v.campus} · ${v.ativoCodigo || v.ativoNome} · ${resumo.naoConformes} não conformidade(s)`); this._save();
+  }
+  async descartarVerificacao(id) {
+    const { v } = this._verificacaoAberta(id);
+    this.db.manut.verificacoes = this.db.manut.verificacoes.filter(x => x.id !== id);
+    this._log('Verificação descartada', id, `${v.campus} · ${v.ativoCodigo || v.ativoNome}`); this._save();
+  }
+  async uploadFotoVerificacao(id, campus, arquivo, nome = 'foto.jpg') {
+    const a = await this.uploadAnexoChamado(`verif-${id}`, campus, arquivo);
+    return { path: a.path, url: a.url, nome };
+  }
+  async removerFotoVerificacao() { /* demo: nada a remover no storage */ }
 
   listEmpresas() { return this.user ? this.db.manut.empresas : []; }
   async salvarEmpresa(e, campus) {

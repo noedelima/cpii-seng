@@ -6,6 +6,7 @@
 import { api, apiLigada } from './api.js';
 import { CATEGORIAS_CHAMADO, STATUS_CHAMADO_ABERTO, slaChamado, PARAMS_DEFAULT, roleNome } from './config.js';
 import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS,
+  idVerificacao, normalizarResposta, faltasVerificacao, resumoVerificacao, naoConformidades,
   normalizarClasse, validarClasse, normalizarFluxo, validarFluxo, normalizarLocal, validarLocal, validarAtivo, proximoCodigo } from './manut.js';
 import { calcularTransparencia } from './calc.js';
 
@@ -27,7 +28,7 @@ export class FirebaseProvider {
     this._chamados = [];
     this._entradas = [];
     // Módulo de Manutenção (v3.0)
-    this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = []; this._classes = []; this._locais = []; this._fluxos = [];
+    this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = []; this._classes = []; this._locais = []; this._fluxos = []; this._verifs = [];
     this._params = null;
     // v1.31 (#1): ficha pública (/publicas) + documentos completos autorizados.
     this._publicas = {};
@@ -108,7 +109,7 @@ export class FirebaseProvider {
           this._internas = {}; this._profissionais = []; this._usuarios = []; this._tarefas = [];
           this._notificacoes = []; this._diretorio = []; this._chamados = []; this._entradas = [];
           this._completas = {}; this._veTodasDemandas = false; this._agenda = null;
-          this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = []; this._classes = []; this._locais = []; this._fluxos = [];
+          this._modelos = []; this._ativos = []; this._empresas = []; this._equipes = []; this._classes = []; this._locais = []; this._fluxos = []; this._verifs = [];
           this._mesclarDemandas();
         }
         this._emit();
@@ -719,11 +720,13 @@ export class FirebaseProvider {
     if (internos.includes(rl)) {
       ouvir(fs.collection(this.db, 'ativos'), (l) => { this._ativos = l; }, 'ativos');
       ouvir(fs.collection(this.db, 'locais'), (l) => { this._locais = l; }, 'locais');
+      ouvir(fs.collection(this.db, 'verificacoes'), (l) => { this._verifs = l; }, 'verificacoes');
       ouvir(fs.collection(this.db, 'equipes'), (l) => { this._equipes = l; }, 'equipes');
     } else if (rl === 'campus') {
       const campi = (Array.isArray(this.user.campi) && this.user.campi.length) ? this.user.campi : (this.user.campus ? [this.user.campus] : []);
       porCampi('ativos', campi, (l) => { this._ativos = l; });
       porCampi('locais', campi, (l) => { this._locais = l; });
+      porCampi('verificacoes', campi, (l) => { this._verifs = l; });
       porCampi('equipes', campi, (l) => { this._equipes = l; });
     } else {
       // Pessoa externa: os campi vêm dos vínculos ativos; os ativos são reassinados quando mudam.
@@ -735,7 +738,8 @@ export class FirebaseProvider {
         if (campi.join() === atual) return;
         atual = campi.join();
         uns.forEach(fn => fn());
-        uns = [...porCampi('ativos', campi, (x) => { this._ativos = x; }), ...porCampi('locais', campi, (x) => { this._locais = x; })];
+        uns = [...porCampi('ativos', campi, (x) => { this._ativos = x; }), ...porCampi('locais', campi, (x) => { this._locais = x; }),
+          ...porCampi('verificacoes', campi, (x) => { this._verifs = x; })];
       }, 'equipes');
     }
   }
@@ -950,6 +954,74 @@ export class FirebaseProvider {
     const a = this._ativos.find(x => x.id === id);
     if (this._ativos.some(x => x.pai === id)) throw new Error('Este ativo tem componentes vinculados — desvincule-os primeiro.');
     await this._loteComLog((lote, doc) => lote.delete(doc('ativos', id)), 'Ativo excluído', id, a ? `${a.campus} · ${a.nome}` : '');
+  }
+
+  // --- Verificações (fase 2): agenda e execução dos checklists -------------------
+  // Início e conclusão vão em lote com o registro de auditoria; as respostas são
+  // gravadas item a item (rascunho contínuo), sem log por item.
+  listVerificacoes() { return this.user ? this._verifs : []; }
+  async iniciarVerificacao({ ativoId, familia, k, prevista }) {
+    const ativo = this._ativos.find(a => a.id === ativoId);
+    if (!ativo) throw new Error('Ativo não encontrado.');
+    const modelo = this._modelos.find(m => m.familia === familia && m.vigente);
+    if (!modelo) throw new Error('O modelo de verificação não tem versão vigente.');
+    const id = idVerificacao(ativoId, familia, k);
+    if (this._verifs.some(v => v.id === id)) return id;   // já iniciada por outra pessoa: continua a mesma
+    const agora = Date.now();
+    await this._loteComLog((lote, doc) => lote.set(doc('verificacoes', id), {
+      campus: ativo.campus, ativoId, ativoNome: ativo.nome, ativoCodigo: ativo.codigo || '', classe: ativo.classe, localId: ativo.localId || null,
+      familia, modeloId: modelo.id, modeloNome: modelo.nome, k, prevista, status: 'andamento', respostas: {}, obsGeral: '',
+      iniciadaEm: agora, iniciadaPor: { uid: this.user.uid, nome: this.user.nome || '', role: this.user.role }, atualizadoEm: agora,
+    }), 'Verificação iniciada', id, `${ativo.campus} · ${ativo.codigo || ativo.nome} · ${modelo.nome}`);
+    return id;
+  }
+  _verificacaoAberta(id) {
+    const v = this._verifs.find(x => x.id === id);
+    if (!v) throw new Error('Verificação não encontrada.');
+    if (v.status !== 'andamento') throw new Error('Verificação já concluída — não pode mais ser alterada.');
+    const modelo = this._modelos.find(m => m.id === v.modeloId);
+    if (!modelo) throw new Error('Modelo da verificação não encontrado.');
+    return { v, modelo };
+  }
+  async responderItem(id, itemId, resposta) {
+    const { modelo } = this._verificacaoAberta(id);
+    const item = modelo.itens.find(i => i.id === itemId);
+    if (!item) throw new Error('Item não encontrado no modelo.');
+    const fs = this._F;
+    await fs.updateDoc(fs.doc(this.db, 'verificacoes', id), {
+      [`respostas.${itemId}`]: { ...normalizarResposta(item, resposta), por: this.user.uid, em: Date.now() }, atualizadoEm: Date.now() });
+  }
+  async concluirVerificacao(id, obsGeral = '') {
+    const { v, modelo } = this._verificacaoAberta(id);
+    const faltas = faltasVerificacao(modelo, v.respostas);
+    if (faltas.length) throw new Error(`Faltam ${faltas.length} ponto(s) para concluir. ${faltas[0]}`);
+    const agora = Date.now();
+    const resumo = resumoVerificacao(modelo, v.respostas);
+    await this._loteComLog((lote, doc) => lote.update(doc('verificacoes', id), {
+      status: 'concluida', obsGeral: String(obsGeral || '').trim().slice(0, 1000), resumo, pendencias: naoConformidades(modelo, v.respostas),
+      concluidaEm: agora, concluidaPor: { uid: this.user.uid, nome: this.user.nome || '', role: this.user.role }, atualizadoEm: agora,
+    }), 'Verificação concluída', id, `${v.campus} · ${v.ativoCodigo || v.ativoNome} · ${resumo.naoConformes} não conformidade(s)`);
+  }
+  async descartarVerificacao(id) {
+    const { v } = this._verificacaoAberta(id);
+    const fotos = Object.values(v.respostas || {}).flatMap(r => r.fotos || []);
+    await this._loteComLog((lote, doc) => lote.delete(doc('verificacoes', id)), 'Verificação descartada', id, `${v.campus} · ${v.ativoCodigo || v.ativoNome}`);
+    for (const f of fotos) await this.removerFotoVerificacao(f.path);
+  }
+  // Fotos: verificacoes/{campus}/{id}/{arquivo} — as Storage Rules conferem o
+  // perfil (ou o vínculo da pessoa externa) e que a verificação está em andamento.
+  async uploadFotoVerificacao(id, campus, arquivo, nome = 'foto.jpg') {
+    const st = this._St;
+    const limpo = String(nome).replace(/[^\w.\-]+/g, '_').slice(-60);
+    const path = `verificacoes/${campus}/${id}/${Date.now()}_${limpo}`;
+    const ref = st.ref(this.storage, path);
+    await st.uploadBytesResumable(ref, arquivo, { contentType: arquivo.type || 'image/jpeg', customMetadata: { uid: this.user.uid } });
+    return { path, url: await st.getDownloadURL(ref), nome: limpo };
+  }
+  async removerFotoVerificacao(path) {
+    if (!path) return;
+    try { await this._St.deleteObject(this._St.ref(this.storage, path)); }
+    catch (e) { console.warn('removerFotoVerificacao', e); }
   }
 
   // --- Empresas (id = CNPJ) -------------------------------------------------------------

@@ -460,6 +460,124 @@ export function inputParaTs(v) {
   return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : null;
 }
 
+// =============================================================================
+// VERIFICAÇÕES (fase 2) — agenda de vencimentos e execução dos checklists
+// =============================================================================
+// Uma verificação = um modelo aplicado a um ativo em um ciclo da grade. O id é
+// determinístico (ativo + família + ciclo): não há duas execuções do mesmo ciclo.
+export const idVerificacao = (ativoId, familia, k) => `${ativoId}_${familia}_${k}`;
+
+export const RESPOSTAS = [
+  { id: 'conforme',     nome: 'Conforme',      cor: 'st-atendimento' },
+  { id: 'nao_conforme', nome: 'Não conforme',  cor: 'st-cancelado' },
+  { id: 'na',           nome: 'Não se aplica', cor: 'st-suspenso' },
+];
+export const ESTADOS_AGENDA = [
+  { id: 'atrasada',  nome: 'Atrasada',     cor: 'st-cancelado' },
+  { id: 'hoje',      nome: 'Vence hoje',   cor: 'st-analise' },
+  { id: 'andamento', nome: 'Em andamento', cor: 'st-analise' },
+  { id: 'proxima',   nome: 'Programada',   cor: 'st-suspenso' },
+  { id: 'concluida', nome: 'Concluída',    cor: 'st-atendimento' },
+];
+export const estadoAgenda = (id) => ESTADOS_AGENDA.find(x => x.id === id) || ESTADOS_AGENDA[3];
+const DIA_MS = 86400000;
+
+// Agenda: para cada ativo em uso × modelo associado, o ciclo vigente da grade e,
+// se ele já foi cumprido (ou a data-base ainda não chegou), o próximo dentro da
+// janela. `verificacoes` = execuções já registradas.
+//   estado: atrasada | hoje | andamento | proxima | concluida
+export function agendaVerificacoes(ativos, modelos, verificacoes, agora = Date.now(), janelaDias = 30) {
+  const hoje = inicioDoDia(agora);
+  const porId = new Map(verificacoes.map(v => [v.id, v]));
+  const vigente = new Map(modelos.filter(m => m.vigente).map(m => [m.familia, m]));
+  const saida = [];
+  for (const ativo of ativos) {
+    if (ativo.situacao === 'desativado') continue;
+    for (const plano of (ativo.planos || [])) {
+      const modelo = vigente.get(plano.familia);
+      if (!modelo) continue;
+      const base = inicioDoDia(plano.dataBase);
+      const g = gradeVerificacao(plano.dataBase, modelo.periodicidade, agora);
+      const item = (k, prevista, estado, verificacao = null) => ({ id: idVerificacao(ativo.id, plano.familia, k), ativo, modelo, familia: plano.familia,
+        k, prevista, estado, verificacao, dias: Math.round((prevista - hoje) / DIA_MS) });
+      const programar = (k) => { const data = somaPeriodo(base, modelo.periodicidade, k); if (data - hoje <= janelaDias * DIA_MS) saida.push(item(k, data, 'proxima')); };
+      if (g.prevista === null) { programar(0); continue; }
+      const v = porId.get(idVerificacao(ativo.id, plano.familia, g.k)) || null;
+      if (v && v.status === 'concluida') { saida.push(item(g.k, g.prevista, 'concluida', v)); programar(g.k + 1); }
+      else if (v) saida.push(item(g.k, g.prevista, 'andamento', v));
+      else saida.push(item(g.k, g.prevista, g.prevista === hoje ? 'hoje' : 'atrasada'));
+    }
+  }
+  const ordem = { atrasada: 0, hoje: 1, andamento: 2, proxima: 3, concluida: 4 };
+  return saida.sort((a, b) => ordem[a.estado] - ordem[b.estado] || a.prevista - b.prevista || (a.ativo.nome || '').localeCompare(b.ativo.nome || '', 'pt-BR'));
+}
+
+// Resposta de um item, na forma gravada. r = marcação de quem executa
+// (conforme | nao_conforme | na); valor/opcao/texto conforme o tipo do item.
+export function normalizarResposta(item, r = {}) {
+  const fotos = (r.fotos || []).filter(f => f && f.path).slice(0, 6).map(f => ({ path: String(f.path), url: String(f.url || ''), nome: txt(f.nome, 80) }));
+  return {
+    r: RESPOSTAS.some(x => x.id === r.r) ? r.r : null,
+    valor: item.resposta === 'medida' ? num(r.valor) : null,
+    opcao: item.resposta === 'escolha' && (item.opcoes || []).includes(r.opcao) ? r.opcao : '',
+    texto: item.resposta === 'texto' ? txt(r.texto, 600) : '',
+    obs: txt(r.obs, 600),
+    fotos,
+  };
+}
+// Resultado do item: conforme | nao_conforme | na | null (ainda não respondido).
+// Em medida com faixa admissível, a faixa decide; nos demais, vale a marcação.
+export function resultadoItem(item, r) {
+  if (!r) return null;
+  if (r.r === 'na') return 'na';
+  if (item.resposta === 'medida') {
+    if (r.valor === null || r.valor === undefined || r.valor === '') return null;
+    return avaliarMedida(item, r.valor) || (r.r === 'nao_conforme' ? 'nao_conforme' : 'conforme');
+  }
+  if (item.resposta === 'escolha') return r.opcao ? (r.r === 'nao_conforme' ? 'nao_conforme' : 'conforme') : null;
+  if (item.resposta === 'texto') return r.texto ? 'conforme' : null;
+  return r.r === 'conforme' || r.r === 'nao_conforme' ? r.r : null;
+}
+export function resumoVerificacao(modelo, respostas = {}) {
+  const res = { total: (modelo.itens || []).length, respondidos: 0, conformes: 0, naoConformes: 0, na: 0 };
+  for (const i of (modelo.itens || [])) {
+    const x = resultadoItem(i, respostas[i.id]);
+    if (!x) continue;
+    res.respondidos++;
+    if (x === 'conforme') res.conformes++; else if (x === 'nao_conforme') res.naoConformes++; else res.na++;
+  }
+  return res;
+}
+// O que falta para concluir (lista de mensagens; vazia = pode concluir).
+export function faltasVerificacao(modelo, respostas = {}) {
+  const faltas = [];
+  (modelo.itens || []).forEach((i, n) => {
+    const r = respostas[i.id];
+    const x = resultadoItem(i, r);
+    const rot = `Item ${n + 1}`;
+    if (!x) { faltas.push(`${rot}: sem resposta.`); return; }
+    if (x === 'nao_conforme' && !(r.obs || '').trim()) faltas.push(`${rot}: descreva a não conformidade na observação.`);
+    if (i.exigeFoto && x !== 'na' && !(r.fotos || []).length) faltas.push(`${rot}: foto obrigatória.`);
+  });
+  return faltas;
+}
+// Não conformidades de uma execução — viram pendências (e, na fase 3, ordens de serviço).
+export function naoConformidades(modelo, respostas = {}) {
+  return (modelo.itens || []).filter(i => resultadoItem(i, respostas[i.id]) === 'nao_conforme').map(i => {
+    const r = respostas[i.id];
+    const detalhe = i.resposta === 'medida' ? `${r.valor}${i.unidade ? ' ' + i.unidade : ''}` : (i.resposta === 'escolha' ? r.opcao : '');
+    return { itemId: i.id, texto: i.texto, detalhe, obs: r.obs || '', geraOS: i.geraOS !== false, situacao: 'aberta', osId: null };
+  });
+}
+// Quem executa verificações em um campus: equipe e planejador vinculados, o
+// gestor do campus e a Chefia. `campiVis` = campi do usuário no módulo (null = todos).
+export function podeExecutarVerificacao(user, campus, campiVis) {
+  if (!user || !campus) return false;
+  if (['chefe', 'admin'].includes(user.role)) return true;
+  if (user.role === 'campus' || PAPEIS_EXTERNOS.includes(user.role)) return Array.isArray(campiVis) && campiVis.includes(campus);
+  return false;
+}
+
 // --- Permissões de tela (espelham as Security Rules) ------------------------------------
 const campiDe = (user) => !user ? [] : (Array.isArray(user.campi) && user.campi.length ? user.campi : (user.campus ? [user.campus] : []));
 

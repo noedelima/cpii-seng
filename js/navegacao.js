@@ -51,6 +51,7 @@ export const ICONES = {
   seta: 'M19 9l-7 7-7-7',
   ativos: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4',
   modelos: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4',
+  confere: 'M9.5 15.5l1.8 1.8 3.4-3.6',
   locais: 'M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z',
   locaisMiolo: 'M15 11a3 3 0 11-6 0 3 3 0 016 0z',
   classes: 'M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10',
@@ -80,6 +81,7 @@ export const NAVEGACAO = [
   {
     titulo: 'Manutenção',
     itens: [
+      { href: '#/manut/verificacoes', label: 'Verificações', d: ICONES.agenda, d2: ICONES.confere, prefixos: ['#/manut/verificacao/'], ver: podeVerManut },
       { href: '#/manut/ativos', label: 'Ativos', d: ICONES.ativos, ver: podeVerManut },
       { href: '#/manut/locais', label: 'Locais do campus', d: ICONES.locais, d2: ICONES.locaisMiolo, ver: podeVerManut },
       { href: '#/manut/empresas', label: 'Empresas e equipes', d: ICONES.empresas, ver: podeVerEmpresas },

@@ -604,6 +604,44 @@ service cloud.firestore {
       allow delete: if isChefe() || isCampusDe(resource.data.campus);
     }
 
+    // ---------- verificações (fase 2): execução de um modelo em um ativo, por
+    // ciclo da grade. Id determinístico (ativo_família_ciclo) = uma execução por
+    // ciclo. Executam: a pessoa externa VINCULADA ao campus, o gestor do campus e
+    // a Chefia. Concluída, fica imutável — só as pendências (não conformidades)
+    // seguem editáveis pelo gestor/Chefia/planejador (tratamento na fase 3).
+    function podeExecutar(campusId) {
+      return isChefe() || isCampusDe(campusId) || isExternoDe(campusId);
+    }
+    function verificacaoValida(v) {
+      return v.campus is string && v.campus.size() > 0 && v.campus.size() <= 8
+        && v.ativoId is string && v.familia is string && v.modeloId is string
+        && v.k is int && v.k >= 0
+        && v.prevista is number
+        && v.status in ['andamento', 'concluida']
+        && v.respostas is map && v.respostas.size() <= 80
+        && v.get('obsGeral', '') is string && v.get('obsGeral', '').size() <= 1000;
+    }
+    match /verificacoes/{id} {
+      allow read: if isInterno() || isApoio()
+        || (resource != null && (isCampusDe(resource.data.campus) || isExternoDe(resource.data.campus)));
+      allow create: if verificacaoValida(request.resource.data)
+        && request.resource.data.status == 'andamento'
+        && id == request.resource.data.ativoId + '_' + request.resource.data.familia + '_' + string(request.resource.data.k)
+        && request.resource.data.iniciadaPor.uid == request.auth.uid
+        && podeExecutar(request.resource.data.campus)
+        && get(/databases/$(database)/documents/ativos/$(request.resource.data.ativoId)).data.campus == request.resource.data.campus;
+      allow update: if verificacaoValida(request.resource.data)
+        && ( ( resource.data.status == 'andamento'
+               && podeExecutar(resource.data.campus)
+               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+                    ['respostas', 'status', 'obsGeral', 'resumo', 'pendencias', 'concluidaEm', 'concluidaPor', 'atualizadoEm'])
+               && (request.resource.data.status != 'concluida' || request.resource.data.concluidaPor.uid == request.auth.uid) )
+          || ( resource.data.status == 'concluida'
+               && podeExecutar(resource.data.campus) && role() != 'manutencao'
+               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pendencias', 'atualizadoEm']) ) );
+      allow delete: if resource.data.status == 'andamento' && podeExecutar(resource.data.campus);
+    }
+
     // ---------- empresas de manutenção — id = CNPJ (unicidade). O gestor só
     // acrescenta/retira os SEUS campi; edita os demais dados se a empresa atende
     // algum campus seu.
