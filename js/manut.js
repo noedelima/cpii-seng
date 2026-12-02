@@ -415,7 +415,7 @@ export function normalizarAtivo(a) {
     obs: txt(a.obs, 2000),
     ficha,
     planos: (a.planos || []).filter(p => p.familia && p.dataBase).slice(0, 12)
-      .map(p => ({ familia: p.familia, dataBase: Number(p.dataBase) })),
+      .map(p => ({ familia: p.familia, dataBase: Number(p.dataBase), desde: p.desde ? Number(p.desde) : null })),
   };
 }
 export function validarAtivo(a, classe = null, todos = [], id = null) {
@@ -486,9 +486,70 @@ const DIA_MS = 86400000;
 // se ele já foi cumprido (ou a data-base ainda não chegou), o próximo dentro da
 // janela. `verificacoes` = execuções já registradas.
 //   estado: atrasada | hoje | andamento | proxima | concluida
+const periodoDias = (p) => (p.unidade === 'dia' ? 1 : p.unidade === 'mes' ? 30 : 365) * p.n;
+// Tolerância para ANTECIPAR a verificação: até 7 dias antes da data prevista,
+// limitada à metade do período (uma verificação semanal antecipa até 3 dias).
+export const toleranciaDias = (p) => Math.min(7, Math.floor(periodoDias(p) / 2));
+
 export function agendaVerificacoes(ativos, modelos, verificacoes, agora = Date.now(), janelaDias = 30) {
   const hoje = inicioDoDia(agora);
   const porId = new Map(verificacoes.map(v => [v.id, v]));
+  const vigente = new Map(modelos.filter(m => m.vigente).map(m => [m.familia, m]));
+  const saida = []; const vistos = new Set();
+  for (const ativo of ativos) {
+    if (ativo.situacao === 'desativado') continue;
+    for (const plano of (ativo.planos || [])) {
+      const modelo = vigente.get(plano.familia);
+      if (!modelo) continue;
+      const p = modelo.periodicidade;
+      const base = inicioDoDia(plano.dataBase);
+      const g = gradeVerificacao(plano.dataBase, p, agora);
+      const tol = toleranciaDias(p);
+      const item = (k, prevista, estado, verificacao = null) => {
+        const id = idVerificacao(ativo.id, plano.familia, k);
+        vistos.add(id);
+        const dias = Math.round((prevista - hoje) / DIA_MS);
+        return { id, ativo, modelo, familia: plano.familia, k, prevista, venceEm: somaPeriodo(base, p, k + 1), estado, verificacao, dias,
+          antecipavel: estado === 'proxima' && dias <= tol };
+      };
+      // Estado do ciclo k: o registro existente manda; sem registro, vale `semRegistro`.
+      const ciclo = (k, prevista, semRegistro) => {
+        const v = porId.get(idVerificacao(ativo.id, plano.familia, k));
+        if (!v) return item(k, prevista, semRegistro);
+        if (v.status === 'concluida' || v.status === 'andamento') return item(k, prevista, v.status, v);
+        return null;                                    // não realizada: fora da agenda (fica no histórico)
+      };
+      const programar = (k) => {
+        const data = somaPeriodo(base, p, k);
+        if (data - hoje > janelaDias * DIA_MS) return;
+        const e = ciclo(k, data, 'proxima');
+        if (e) saida.push(e);
+      };
+      if (g.prevista === null) { programar(0); continue; }
+      const atual = ciclo(g.k, g.prevista, g.prevista === hoje ? 'hoje' : 'atrasada');
+      if (atual) saida.push(atual);
+      if (!atual || atual.estado === 'concluida') programar(g.k + 1);
+    }
+  }
+  // Execuções iniciadas em ciclos já vencidos seguem na agenda até serem concluídas ou descartadas.
+  for (const v of verificacoes) {
+    if (v.status !== 'andamento' || vistos.has(v.id)) continue;
+    const ativo = ativos.find(a => a.id === v.ativoId);
+    const modelo = modelos.find(m => m.id === v.modeloId);
+    if (ativo && modelo) saida.push({ id: v.id, ativo, modelo, familia: v.familia, k: v.k, prevista: v.prevista, venceEm: v.venceEm || null,
+      estado: 'andamento', verificacao: v, dias: Math.round((v.prevista - hoje) / DIA_MS), antecipavel: false });
+  }
+  const ordem = { atrasada: 0, hoje: 1, andamento: 2, proxima: 3, concluida: 4 };
+  return saida.sort((a, b) => ordem[a.estado] - ordem[b.estado] || a.prevista - b.prevista || (a.ativo.nome || '').localeCompare(b.ativo.nome || '', 'pt-BR'));
+}
+
+// Ciclos ENCERRADOS sem execução — viram registros permanentes "não realizada"
+// (evidência para a estatística de cumprimento). Conta o ciclo cuja janela fechou
+// (a data seguinte da grade chegou), sem nenhum registro, e só a partir do momento
+// em que o modelo foi associado ao ativo (`desde`) — uma data-base retroativa não
+// cria faltas anteriores ao cadastro.
+export function ciclosPerdidos(ativos, modelos, verificacoes, agora = Date.now(), limite = 300) {
+  const ids = new Set(verificacoes.map(v => v.id));
   const vigente = new Map(modelos.filter(m => m.vigente).map(m => [m.familia, m]));
   const saida = [];
   for (const ativo of ativos) {
@@ -496,20 +557,51 @@ export function agendaVerificacoes(ativos, modelos, verificacoes, agora = Date.n
     for (const plano of (ativo.planos || [])) {
       const modelo = vigente.get(plano.familia);
       if (!modelo) continue;
+      const p = modelo.periodicidade;
       const base = inicioDoDia(plano.dataBase);
-      const g = gradeVerificacao(plano.dataBase, modelo.periodicidade, agora);
-      const item = (k, prevista, estado, verificacao = null) => ({ id: idVerificacao(ativo.id, plano.familia, k), ativo, modelo, familia: plano.familia,
-        k, prevista, estado, verificacao, dias: Math.round((prevista - hoje) / DIA_MS) });
-      const programar = (k) => { const data = somaPeriodo(base, modelo.periodicidade, k); if (data - hoje <= janelaDias * DIA_MS) saida.push(item(k, data, 'proxima')); };
-      if (g.prevista === null) { programar(0); continue; }
-      const v = porId.get(idVerificacao(ativo.id, plano.familia, g.k)) || null;
-      if (v && v.status === 'concluida') { saida.push(item(g.k, g.prevista, 'concluida', v)); programar(g.k + 1); }
-      else if (v) saida.push(item(g.k, g.prevista, 'andamento', v));
-      else saida.push(item(g.k, g.prevista, g.prevista === hoje ? 'hoje' : 'atrasada'));
+      const g = gradeVerificacao(plano.dataBase, p, agora);
+      if (g.prevista === null) continue;
+      const desde = plano.desde || ativo.criadoEm || 0;
+      for (let k = g.k - 1; k >= 0 && saida.length < limite; k--) {
+        const venceEm = somaPeriodo(base, p, k + 1);
+        if (venceEm <= desde) break;
+        const id = idVerificacao(ativo.id, plano.familia, k);
+        if (!ids.has(id)) saida.push({ id, ativo, modelo, familia: plano.familia, k, prevista: somaPeriodo(base, p, k), venceEm });
+      }
     }
   }
-  const ordem = { atrasada: 0, hoje: 1, andamento: 2, proxima: 3, concluida: 4 };
-  return saida.sort((a, b) => ordem[a.estado] - ordem[b.estado] || a.prevista - b.prevista || (a.ativo.nome || '').localeCompare(b.ativo.nome || '', 'pt-BR'));
+  return saida;
+}
+
+// Situação de um registro para a estatística: no_prazo | atraso | nao_realizada | andamento.
+export function desfechoVerificacao(v) {
+  if (v.status === 'nao_realizada') return 'nao_realizada';
+  if (v.status !== 'concluida') return 'andamento';
+  return v.venceEm && v.concluidaEm >= v.venceEm ? 'atraso' : 'no_prazo';
+}
+export const DESFECHOS = [
+  { id: 'no_prazo',      nome: 'Realizada no prazo',    cor: 'st-atendimento' },
+  { id: 'atraso',        nome: 'Realizada com atraso',  cor: 'st-analise' },
+  { id: 'nao_realizada', nome: 'Não realizada',         cor: 'st-cancelado' },
+  { id: 'andamento',     nome: 'Em andamento',          cor: 'st-recebido' },
+];
+export const desfechoInfo = (id) => DESFECHOS.find(x => x.id === id) || DESFECHOS[3];
+// Indicadores de cumprimento das verificações previstas no período [de, ate].
+export function indicadoresVerificacoes(verificacoes, de, ate) {
+  const r = { previstas: 0, no_prazo: 0, atraso: 0, nao_realizada: 0, andamento: 0, cumprimento: null };
+  for (const v of verificacoes) {
+    if (v.prevista < de || v.prevista > ate) continue;
+    r.previstas++; r[desfechoVerificacao(v)]++;
+  }
+  const fechadas = r.no_prazo + r.atraso + r.nao_realizada;
+  r.cumprimento = fechadas ? Math.round(100 * (r.no_prazo + r.atraso) / fechadas) : null;
+  return r;
+}
+// Documento "não realizada" de um ciclo perdido (ver ciclosPerdidos).
+export function registroNaoRealizada(c, user, agora = Date.now()) {
+  return { campus: c.ativo.campus, ativoId: c.ativo.id, ativoNome: c.ativo.nome, ativoCodigo: c.ativo.codigo || '', classe: c.ativo.classe, localId: c.ativo.localId || null,
+    familia: c.familia, modeloId: c.modelo.id, modeloNome: c.modelo.nome, k: c.k, prevista: c.prevista, venceEm: c.venceEm, status: 'nao_realizada', respostas: {}, obsGeral: '',
+    registradaEm: agora, iniciadaPor: { uid: user.uid, nome: user.nome || '', role: user.role }, atualizadoEm: agora };
 }
 
 // Resposta de um item, na forma gravada. r = marcação de quem executa

@@ -12,7 +12,7 @@ import { FIREBASE_CONFIG } from './firebase-config.js';
 import { seedDemo } from './seed.js';
 import { seedManut } from './manut-seed.js';
 import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS, podeGerirCampus,
-  idVerificacao, normalizarResposta, faltasVerificacao, resumoVerificacao, naoConformidades, podeExecutarVerificacao,
+  idVerificacao, normalizarResposta, faltasVerificacao, resumoVerificacao, naoConformidades, podeExecutarVerificacao, ciclosPerdidos, registroNaoRealizada,
   normalizarClasse, validarClasse, normalizarFluxo, validarFluxo, normalizarLocal, validarLocal, validarAtivo, proximoCodigo } from './manut.js';
 
 const LS_KEY = 'seng-demandas-demo-v1';
@@ -631,6 +631,11 @@ class DemoProvider {
     if (!dados.codigo && classe && dados.campus) dados.codigo = proximoCodigo(this.db.manut.ativos, dados.campus, classe.sigla);
     const erro = validarAtivo(dados, classe, this.db.manut.ativos, a.id || null);
     if (erro) throw new Error(erro);
+    // `desde` = quando o modelo foi associado (ou a data-base mudou): ciclos anteriores não contam como não realizados.
+    dados.planos = dados.planos.map(p => {
+      const ant = ((atual && atual.planos) || []).find(x => x.familia === p.familia && x.dataBase === p.dataBase);
+      return { ...p, desde: (ant && ant.desde) || agora };
+    });
     if (atual) {
       Object.assign(atual, dados, { atualizadoEm: agora });
       this._log('Ativo atualizado', a.id, `${atual.campus} · ${dados.codigo} · ${dados.nome}`); this._save(); return a.id;
@@ -654,7 +659,7 @@ class DemoProvider {
     const vis = this.campiManut();
     return vis === null ? this.db.manut.verificacoes : this.db.manut.verificacoes.filter(v => vis.includes(v.campus));
   }
-  async iniciarVerificacao({ ativoId, familia, k, prevista }) {
+  async iniciarVerificacao({ ativoId, familia, k, prevista, venceEm = null }) {
     const ativo = this.db.manut.ativos.find(a => a.id === ativoId);
     if (!ativo) throw new Error('Ativo não encontrado.');
     this._exigeExecutor(ativo.campus);
@@ -664,7 +669,7 @@ class DemoProvider {
     if (this.db.manut.verificacoes.some(v => v.id === id)) return id;   // já iniciada por outra pessoa: continua a mesma
     const agora = Date.now();
     this.db.manut.verificacoes.push({ id, campus: ativo.campus, ativoId, ativoNome: ativo.nome, ativoCodigo: ativo.codigo || '', classe: ativo.classe, localId: ativo.localId || null,
-      familia, modeloId: modelo.id, modeloNome: modelo.nome, k, prevista, status: 'andamento', respostas: {}, obsGeral: '',
+      familia, modeloId: modelo.id, modeloNome: modelo.nome, k, prevista, venceEm, status: 'andamento', respostas: {}, obsGeral: '',
       iniciadaEm: agora, iniciadaPor: { uid: this.user.uid, nome: this.user.nome || '', role: this.user.role }, atualizadoEm: agora });
     this._log('Verificação iniciada', id, `${ativo.campus} · ${ativo.codigo || ativo.nome} · ${modelo.nome}`); this._save(); return id;
   }
@@ -705,6 +710,26 @@ class DemoProvider {
     return { path: a.path, url: a.url, nome };
   }
   async removerFotoVerificacao() { /* demo: nada a remover no storage */ }
+  // Ciclos encerrados sem execução → registros permanentes "não realizada".
+  async registrarNaoRealizadas() {
+    if (!this.user) return 0;
+    const vis = this.campiManut();
+    const seng = ['engenharia', 'chefe', 'admin'].includes(this.user.role);
+    const pode = (campus) => seng || (Array.isArray(vis) && vis.includes(campus));
+    const perdidos = ciclosPerdidos(this.db.manut.ativos.filter(a => pode(a.campus)), this.db.manut.modelos, this.db.manut.verificacoes);
+    if (!perdidos.length) return 0;
+    const agora = Date.now();
+    for (const c of perdidos) this.db.manut.verificacoes.push({ id: c.id, ...registroNaoRealizada(c, this.user, agora) });
+    this._log('Verificações não realizadas registradas', `${perdidos.length} ciclo(s)`, [...new Set(perdidos.map(c => c.ativo.campus))].join(', ')); this._save();
+    return perdidos.length;
+  }
+  async justificarNaoRealizada(id, texto) {
+    const v = this.db.manut.verificacoes.find(x => x.id === id);
+    if (!v || v.status !== 'nao_realizada') throw new Error('Registro de verificação não realizada não encontrado.');
+    this._exigeGestor(v.campus);
+    Object.assign(v, { justificativa: String(texto || '').trim().slice(0, 600), justificadaPor: { uid: this.user.uid, nome: this.user.nome || '', em: Date.now() }, atualizadoEm: Date.now() });
+    this._log('Verificação não realizada justificada', id, v.justificativa); this._save();
+  }
 
   listEmpresas() { return this.user ? this.db.manut.empresas : []; }
   async salvarEmpresa(e, campus) {

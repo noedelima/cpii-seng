@@ -617,7 +617,7 @@ service cloud.firestore {
         && v.ativoId is string && v.familia is string && v.modeloId is string
         && v.k is int && v.k >= 0
         && v.prevista is number
-        && v.status in ['andamento', 'concluida']
+        && v.status in ['andamento', 'concluida', 'nao_realizada']
         && v.respostas is map && v.respostas.size() <= 80
         && v.get('obsGeral', '') is string && v.get('obsGeral', '').size() <= 1000;
     }
@@ -625,20 +625,31 @@ service cloud.firestore {
       allow read: if isInterno() || isApoio()
         || (resource != null && (isCampusDe(resource.data.campus) || isExternoDe(resource.data.campus)));
       allow create: if verificacaoValida(request.resource.data)
-        && request.resource.data.status == 'andamento'
+        // nasce em andamento; ou como "não realizada", só depois de o ciclo ter vencido
+        && ( request.resource.data.status == 'andamento'
+          || ( request.resource.data.status == 'nao_realizada'
+               && request.resource.data.venceEm is number
+               && request.resource.data.venceEm <= request.time.toMillis()
+               && request.resource.data.prevista < request.resource.data.venceEm ) )
         && id == request.resource.data.ativoId + '_' + request.resource.data.familia + '_' + string(request.resource.data.k)
         && request.resource.data.iniciadaPor.uid == request.auth.uid
-        && podeExecutar(request.resource.data.campus)
+        && ( podeExecutar(request.resource.data.campus)
+          || (isEng() && request.resource.data.status == 'nao_realizada') )
         && get(/databases/$(database)/documents/ativos/$(request.resource.data.ativoId)).data.campus == request.resource.data.campus;
       allow update: if verificacaoValida(request.resource.data)
         && ( ( resource.data.status == 'andamento'
                && podeExecutar(resource.data.campus)
+               && request.resource.data.status != 'nao_realizada'
                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
                     ['respostas', 'status', 'obsGeral', 'resumo', 'pendencias', 'concluidaEm', 'concluidaPor', 'atualizadoEm'])
                && (request.resource.data.status != 'concluida' || request.resource.data.concluidaPor.uid == request.auth.uid) )
           || ( resource.data.status == 'concluida'
                && podeExecutar(resource.data.campus) && role() != 'manutencao'
-               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pendencias', 'atualizadoEm']) ) );
+               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pendencias', 'atualizadoEm']) )
+          // "não realizada" é permanente: o gestor/Chefia só anota a justificativa
+          || ( resource.data.status == 'nao_realizada'
+               && (isChefe() || isCampusDe(resource.data.campus))
+               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['justificativa', 'justificadaPor', 'atualizadoEm']) ) );
       allow delete: if resource.data.status == 'andamento' && podeExecutar(resource.data.campus);
     }
 

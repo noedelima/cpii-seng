@@ -6,7 +6,7 @@
 import { api, apiLigada } from './api.js';
 import { CATEGORIAS_CHAMADO, STATUS_CHAMADO_ABERTO, slaChamado, PARAMS_DEFAULT, roleNome } from './config.js';
 import { normalizarModelo, normalizarAtivo, normalizarEmpresa, campiVisiveis, PAPEIS_EXTERNOS,
-  idVerificacao, normalizarResposta, faltasVerificacao, resumoVerificacao, naoConformidades,
+  idVerificacao, normalizarResposta, faltasVerificacao, resumoVerificacao, naoConformidades, ciclosPerdidos, registroNaoRealizada,
   normalizarClasse, validarClasse, normalizarFluxo, validarFluxo, normalizarLocal, validarLocal, validarAtivo, proximoCodigo } from './manut.js';
 import { calcularTransparencia } from './calc.js';
 
@@ -939,6 +939,11 @@ export class FirebaseProvider {
     if (!dados.codigo && classe && dados.campus) dados.codigo = proximoCodigo(this._ativos, dados.campus, classe.sigla);
     const erro = validarAtivo(dados, classe, this._ativos, a.id || null);
     if (erro) throw new Error(erro);
+    // `desde` = quando o modelo foi associado (ou a data-base mudou): ciclos anteriores não contam como não realizados.
+    dados.planos = dados.planos.map(p => {
+      const ant = ((atual && atual.planos) || []).find(x => x.familia === p.familia && x.dataBase === p.dataBase);
+      return { ...p, desde: (ant && ant.desde) || agora };
+    });
     if (atual) {
       const { campus: _c, ...semCampus } = dados;
       await this._loteComLog((lote, doc) => lote.update(doc('ativos', a.id), { ...semCampus, atualizadoEm: agora }),
@@ -960,7 +965,7 @@ export class FirebaseProvider {
   // Início e conclusão vão em lote com o registro de auditoria; as respostas são
   // gravadas item a item (rascunho contínuo), sem log por item.
   listVerificacoes() { return this.user ? this._verifs : []; }
-  async iniciarVerificacao({ ativoId, familia, k, prevista }) {
+  async iniciarVerificacao({ ativoId, familia, k, prevista, venceEm = null }) {
     const ativo = this._ativos.find(a => a.id === ativoId);
     if (!ativo) throw new Error('Ativo não encontrado.');
     const modelo = this._modelos.find(m => m.familia === familia && m.vigente);
@@ -970,7 +975,7 @@ export class FirebaseProvider {
     const agora = Date.now();
     await this._loteComLog((lote, doc) => lote.set(doc('verificacoes', id), {
       campus: ativo.campus, ativoId, ativoNome: ativo.nome, ativoCodigo: ativo.codigo || '', classe: ativo.classe, localId: ativo.localId || null,
-      familia, modeloId: modelo.id, modeloNome: modelo.nome, k, prevista, status: 'andamento', respostas: {}, obsGeral: '',
+      familia, modeloId: modelo.id, modeloNome: modelo.nome, k, prevista, venceEm, status: 'andamento', respostas: {}, obsGeral: '',
       iniciadaEm: agora, iniciadaPor: { uid: this.user.uid, nome: this.user.nome || '', role: this.user.role }, atualizadoEm: agora,
     }), 'Verificação iniciada', id, `${ativo.campus} · ${ativo.codigo || ativo.nome} · ${modelo.nome}`);
     return id;
@@ -1022,6 +1027,27 @@ export class FirebaseProvider {
     if (!path) return;
     try { await this._St.deleteObject(this._St.ref(this.storage, path)); }
     catch (e) { console.warn('removerFotoVerificacao', e); }
+  }
+  // Ciclos encerrados sem execução → registros permanentes "não realizada" (em
+  // lotes de 200, cada lote com o seu registro de auditoria).
+  async registrarNaoRealizadas() {
+    if (!this.user) return 0;
+    const perdidos = ciclosPerdidos(this._ativos, this._modelos, this._verifs);
+    const agora = Date.now();
+    for (let i = 0; i < perdidos.length; i += 200) {
+      const bloco = perdidos.slice(i, i + 200);
+      await this._loteComLog((lote, doc) => bloco.forEach(c => lote.set(doc('verificacoes', c.id), registroNaoRealizada(c, this.user, agora))),
+        'Verificações não realizadas registradas', `${bloco.length} ciclo(s)`, [...new Set(bloco.map(c => c.ativo.campus))].join(', '));
+    }
+    return perdidos.length;
+  }
+  async justificarNaoRealizada(id, texto) {
+    const v = this._verifs.find(x => x.id === id);
+    if (!v || v.status !== 'nao_realizada') throw new Error('Registro de verificação não realizada não encontrado.');
+    const justificativa = String(texto || '').trim().slice(0, 600);
+    await this._loteComLog((lote, doc) => lote.update(doc('verificacoes', id), {
+      justificativa, justificadaPor: { uid: this.user.uid, nome: this.user.nome || '', em: Date.now() }, atualizadoEm: Date.now() }),
+      'Verificação não realizada justificada', id, justificativa);
   }
 
   // --- Empresas (id = CNPJ) -------------------------------------------------------------

@@ -9,7 +9,7 @@ import { campusNome } from '../config.js';
 import { store } from '../store.js';
 import {
   RESPOSTAS, resultadoItem, resumoVerificacao, faltasVerificacao, rotuloFaixa, rotuloPeriodicidade, caminho, avaliarMedida,
-  podeVerManut, podeExecutarVerificacao,
+  podeVerManut, podeExecutarVerificacao, podeGerirCampus,
 } from '../manut.js';
 
 // Textos em digitação (por verificação): sobrevivem aos rerenders do store.
@@ -54,6 +54,31 @@ export function viewManutVerificacao(rerender, id) {
   const respostas = v.respostas || {};
   const resumo = resumoVerificacao(modelo, respostas);
   const info = (rot, val) => el('div', { class: 'linha-info' }, el('span', { class: 'linha-rotulo' }, rot), el('span', { class: 'linha-valor' }, val));
+
+  if (v.status === 'nao_realizada') {
+    const gere = podeGerirCampus(user, v.campus);
+    const tx = el('textarea', { rows: 3, maxlength: 600, 'aria-label': 'Justificativa', placeholder: 'Ex.: campus fechado no período; equipamento em reparo externo…', oninput: (e) => { rasc.obsGeral = e.target.value; } });
+    tx.value = rasc.obsGeral ?? v.justificativa ?? '';
+    return frag(voltar, el('section', { class: 'card' },
+      el('div', { class: 'card-cab' },
+        el('h1', {}, v.ativoNome, v.ativoCodigo ? el('span', { class: 'sub mono' }, ` ${v.ativoCodigo}`) : null),
+        el('span', { class: 'badge st-cancelado' }, 'Não realizada')),
+      info('Verificação', `${v.modeloNome} · ${rotuloPeriodicidade(modelo.periodicidade)}`),
+      info('Local', `${campusNome(v.campus)}${v.localId ? ' › ' + caminho(locais, v.localId) : ''}`),
+      info('Prevista para', fmtData(v.prevista)),
+      info('Limite do ciclo', fmtData(v.venceEm)),
+      info('Registrada em', fmtDataHora(v.registradaEm)),
+      el('p', { class: 'sub' }, 'O ciclo terminou sem execução. O registro é permanente e entra na estatística de cumprimento das verificações.'),
+      v.justificativa && !gere ? info('Justificativa', `${v.justificativa} — ${v.justificadaPor?.nome || ''}`) : null,
+      gere ? frag(
+        el('h2', {}, 'Justificativa'),
+        el('p', { class: 'sub' }, 'Opcional. Não altera a situação do registro — fica anotada ao lado dele, com o nome de quem justificou.'),
+        tx,
+        el('div', { class: 'form-acoes' }, el('button', { class: 'btn primario', type: 'button', onclick: async () => {
+          try { await s.justificarNaoRealizada(v.id, rasc.obsGeral ?? v.justificativa ?? ''); rasc.obsGeral = null; toast('Justificativa salva.'); rerender(); }
+          catch (e) { toast(e.message || 'Falha ao salvar.', 'erro'); }
+        } }, 'Salvar justificativa'))) : null));
+  }
 
   // Gravação de um item: mescla o que já está salvo, o rascunho de texto e a alteração.
   const salvar = async (item, patch) => {
