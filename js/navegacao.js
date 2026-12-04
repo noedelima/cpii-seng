@@ -9,7 +9,7 @@
 // não muda.
 // =============================================================================
 import { can } from './auth.js';
-import { podeVerManut, podeVerEmpresas, podeVerPainel } from './manut.js';
+import { podeVerManut, podeVerEmpresas, podeVerPainel, podeEditarModelos, podeEditarFluxos } from './manut.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -91,13 +91,15 @@ export const NAVEGACAO = [
       { href: '#/manut/empresas', label: 'Empresas e equipes', d: ICONES.empresas, ver: podeVerEmpresas },
     ],
   },
-  // …e padrões mantidos pela SENG (classes, modelos) e pela Chefia (fluxos).
+  // …e padrões mantidos pela SENG (classes, modelos) e pela Chefia (fluxos). No menu,
+  // cada item só aparece para quem o MANTÉM: Chefia/Admin e engenheiros destacados
+  // (classes e modelos); Chefia/Admin (fluxos). Para os demais o grupo nem existe.
   {
     titulo: 'Padrões de manutenção',
     itens: [
-      { href: '#/manut/classes', label: 'Classes de ativo', d: ICONES.classes, ver: podeVerManut },
-      { href: '#/manut/modelos', label: 'Modelos de verificação', d: ICONES.modelos, ver: podeVerManut },
-      { href: '#/manut/fluxos', label: 'Fluxos de OS', d: ICONES.fluxos, ver: podeVerEmpresas },
+      { href: '#/manut/classes', label: 'Classes de ativo', d: ICONES.classes, ver: podeEditarModelos },
+      { href: '#/manut/modelos', label: 'Modelos de verificação', d: ICONES.modelos, ver: podeEditarModelos },
+      { href: '#/manut/fluxos', label: 'Fluxos de OS', d: ICONES.fluxos, ver: podeEditarFluxos },
     ],
   },
   {
