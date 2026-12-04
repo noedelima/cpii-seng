@@ -53,7 +53,7 @@ Planejador e equipe de manutenção são **pessoas externas**: só enxergam os c
 
 ## 3. Seção de Engenharia — Padrões (classes, modelos e fluxos)
 
-O grupo **Padrões de manutenção** do menu reúne três telas.
+O grupo **Padrões de manutenção** do menu reúne três telas. Ele aparece apenas para quem mantém padrões: a Chefia e os engenheiros destacados (classes e modelos) e a Chefia (fluxos).
 
 **Classes de ativo.** Use **+ Nova classe** (ou **+ Subclasse** em uma linha, para agrupar — ex.: *Instalações elétricas › Quadro elétrico*). Informe:
 
@@ -69,7 +69,7 @@ O grupo **Padrões de manutenção** do menu reúne três telas.
 - se a **foto é obrigatória** e se a não conformidade **gera ordem de serviço**;
 - opcionalmente, um **grupo** (para organizar a tela de execução) e uma **orientação** para quem executa.
 
-> [!nota] **Destaque por disciplina.** Cada engenheiro mantém apenas os padrões das disciplinas para as quais foi destacado pela Chefia (Administração → Usuários). Os demais consultam.
+> [!nota] **Destaque por disciplina.** Cada engenheiro mantém apenas os padrões das disciplinas para as quais foi destacado pela Chefia (Administração → Usuários). Para os demais, o grupo não aparece no menu.
 
 **Fluxos de OS** (somente a Chefia). Para cada tipo de ordem — corretiva, preventiva, emergencial, melhoria — defina as **etapas**, o **responsável** e o **prazo** de cada uma, e o **prazo total por prioridade**. Só um fluxo fica **vigente** por tipo. A ordem copia as etapas no momento em que é aberta: alterar o fluxo não muda ordens em andamento. Sem fluxo vigente, o tipo não pode ser usado.
 

@@ -161,6 +161,13 @@ code { font-family: var(--mono); background: var(--fundo-2); padding: 1px 6px; b
   #gaveta { display: none !important; }
 }
 .nav-lateral { display: flex; flex-direction: column; gap: 2px; min-height: 100%; padding: 8px; }
+button.nav-titulo { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: 0; border-radius: 6px; cursor: pointer; text-align: left; font-family: inherit; }
+button.nav-titulo > span:first-child { flex: 1; min-width: 0; }
+button.nav-titulo:hover { color: var(--texto); }
+button.nav-titulo:focus-visible { outline: 2px solid var(--anel, var(--acao)); outline-offset: -2px; }
+.nav-seta { width: 12px; height: 12px; flex: 0 0 auto; opacity: .7; transition: transform .15s ease; }
+button.nav-titulo[aria-expanded="false"] .nav-seta { transform: rotate(-90deg); }
+@media (prefers-reduced-motion: reduce) { .nav-seta { transition: none; } }
 .nav-titulo { margin: 0; padding: 12px 12px 4px; font-size: .625rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--texto-2); }
 .nav-traco { width: 20px; height: 1px; margin: 8px auto; background: var(--borda); }
 .nav-sep-rodape { margin: auto 0 6px; padding-top: 8px; border-bottom: 1px solid var(--borda); }

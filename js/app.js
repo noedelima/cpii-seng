@@ -58,6 +58,14 @@ function alternarTema() {
 // Lateral recolhida: preferência por navegador, como o tema. Gaveta (celular) e
 // menu do usuário são estados de sessão — fecham ao navegar e com Esc.
 let navRecolhida = localStorage.getItem('seng-nav-recolhida') === '1';
+// Grupos do menu recolhidos pelo usuário (por título) — preferência guardada no navegador.
+let gruposFechados = new Set();
+try { gruposFechados = new Set(JSON.parse(localStorage.getItem('seng-nav-grupos') || '[]')); } catch { gruposFechados = new Set(); }
+function alternarGrupo(titulo) {
+  if (gruposFechados.has(titulo)) gruposFechados.delete(titulo); else gruposFechados.add(titulo);
+  try { localStorage.setItem('seng-nav-grupos', JSON.stringify([...gruposFechados])); } catch { /* sem armazenamento: vale só nesta sessão */ }
+  renderCasca();
+}
 let gavetaAberta = false;
 let menuUsuario = false;
 const mqLarga = window.matchMedia('(min-width: 1024px)');
@@ -184,9 +192,22 @@ function construirNav(recolhida, aoNavegar) {
   for (const g of navegacaoPara(user)) {
     if (g.rodape) nav.append(el('div', { class: 'nav-sep-rodape' }));
     // Rótulo do grupo; recolhida, vira um tracinho (mantém o ritmo sem texto cortado).
-    if (g.titulo) nav.append(recolhida ? el('div', { class: 'nav-traco', title: g.titulo }) : el('p', { class: 'nav-titulo' }, g.titulo));
+    // Grupo com título é recolhível (na coluna só de ícones, todos os itens ficam à vista).
+    const fechado = !recolhida && !!g.titulo && gruposFechados.has(g.titulo);
+    if (g.titulo) {
+      if (recolhida) nav.append(el('div', { class: 'nav-traco', title: g.titulo }));
+      else {
+        const temSelo = fechado && naoLidas && g.itens.some(i => i.selo === 'notif');
+        nav.append(el('button', { class: 'nav-titulo', type: 'button', 'aria-expanded': String(!fechado),
+          title: fechado ? `Mostrar ${g.titulo}` : `Recolher ${g.titulo}`, onclick: () => alternarGrupo(g.titulo) },
+          el('span', {}, g.titulo),
+          temSelo ? el('span', { class: 'nav-badge' }, naoLidas > 99 ? '99+' : String(naoLidas)) : null,
+          icone(ICONES.seta, null, 'ic nav-seta')));
+      }
+    }
     for (const i of g.itens) {
       const ativo = itemAtivo(i, rota);
+      if (fechado && !ativo) continue;   // grupo fechado: só o item da página atual continua visível
       const selo = (i.selo === 'notif' && naoLidas) ? (naoLidas > 99 ? '99+' : String(naoLidas)) : null;
       nav.append(el('a', {
         href: i.href, class: `nav-item${ativo ? ' ativo' : ''}`,
