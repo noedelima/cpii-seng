@@ -20,7 +20,10 @@ export function cardNotificacoes() {
       ? (naoLidas ? `${naoLidas} não lida(s) de ${lista.length}` : `${lista.length} notificação(ões) — tudo lido`)
       : 'Você está em dia.'),
     naoLidas
-      ? el('button', { class: 'btn ghost sm', onclick: async () => { await s.marcarTodasLidas(); toast('Notificações marcadas como lidas.'); } }, 'Marcar todas como lidas')
+      ? el('button', { class: 'btn ghost sm', onclick: async () => {
+        try { await s.marcarTodasLidas(); toast('Notificações marcadas como lidas.'); }
+        catch (e) { toast(e.message || 'Não foi possível marcar as notificações como lidas.', 'erro'); }
+      } }, 'Marcar todas como lidas')
       : null);
 
   let corpo;

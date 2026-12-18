@@ -321,9 +321,23 @@ class DemoProvider {
     if (this.db.notificacoes.length > 5000) this.db.notificacoes = this.db.notificacoes.slice(-5000);
     this._save();
   }
+  // v3.1: preferência de e-mail (no modo demonstração nada é enviado).
+  async getPrefsEmail() {
+    return { emailNotif: ((this.db.prefs || {})[this.user?.uid] || {}).emailNotif !== false };
+  }
+  async setPrefsEmail(emailNotif) {
+    if (!this.user) return;
+    this.db.prefs = { ...(this.db.prefs || {}), [this.user.uid]: { emailNotif: !!emailNotif, atualizadoEm: Date.now() } };
+    this._save();
+  }
   async marcarNotificacaoLida(id) {
     const n = (this.db.notificacoes || []).find(x => x.id === id && x.para === this.user?.uid);
     if (n && !n.lida) { n.lida = true; this._save(); }
+  }
+  async marcarLidasDoRegistro(registroId) {
+    let mud = false;
+    (this.db.notificacoes || []).forEach(n => { if (n.para === this.user?.uid && !n.lida && n.demandaId === registroId) { n.lida = true; mud = true; } });
+    if (mud) this._save();
   }
   async marcarTodasLidas() {
     let mud = false;
