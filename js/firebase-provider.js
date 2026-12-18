@@ -303,27 +303,73 @@ export class FirebaseProvider {
     const fs = this._F;
     const base = Date.now();
     const batch = fs.writeBatch(this.db);
+    const ids = [];
     itens.forEach(it => {
       const ref = fs.doc(fs.collection(this.db, 'notificacoes'));
+      ids.push(ref.id);
       batch.set(ref, {
         para: it.para, de: this.user.uid, deNome: this.user.nome || '',
         tipo: it.tipo, demandaId: it.demandaId, objeto: String(it.objeto || '').slice(0, 160), texto: String(it.texto || '').slice(0, 300),
         link: it.link || '', criadoEm: base, lida: false,
       });
     });
-    try { await batch.commit(); } catch (e) { console.warn('criarNotificacoes', e); }
+    try { await batch.commit(); } catch (e) { console.warn('criarNotificacoes', e); return; }
+    // v3.1: cópia por e-mail — o SERVIDOR decide (configuração ativa, tipo
+    // habilitado, preferência do destinatário) e envia. Sem espera: o e-mail
+    // nunca atrasa nem quebra a ação do usuário.
+    if (apiLigada()) api.notificarEmail(ids.slice(0, 100)).catch(e => console.warn('notificarEmail', e));
+  }
+  // v3.1: preferência pessoal de receber as notificações também por e-mail.
+  async getPrefsEmail() {
+    if (!this.user) return { emailNotif: true };
+    try {
+      const d = await this._F.getDoc(this._F.doc(this.db, 'prefs', this.user.uid));
+      return { emailNotif: d.exists() ? d.data().emailNotif !== false : true };
+    } catch (e) { console.warn('prefs', e); return { emailNotif: true }; }
+  }
+  async setPrefsEmail(emailNotif) {
+    if (!this.user) return;
+    await this._F.setDoc(this._F.doc(this.db, 'prefs', this.user.uid), { emailNotif: !!emailNotif, atualizadoEm: Date.now() });
+  }
+  // v3.1: marcação de leitura robusta — atualiza o estado local na hora (o sino
+  // zera imediatamente), grava em lotes de até 400 (o lote do Firestore aceita
+  // no máx. 500 operações: com mais avisos que isso, o lote único falhava
+  // inteiro e nada era marcado) e, se um lote falhar, tenta item a item para
+  // que um aviso problemático não impeça os demais.
+  async _marcarLidas(ids) {
+    const fs = this._F;
+    const alvo = new Set(ids);
+    if (!alvo.size) return;
+    this._notificacoes = this._notificacoes.map(n => alvo.has(n.id) ? { ...n, lida: true } : n);
+    this._emit();
+    const lista = [...alvo];
+    let falhas = 0;
+    for (let i = 0; i < lista.length; i += 400) {
+      const parte = lista.slice(i, i + 400);
+      const batch = fs.writeBatch(this.db);
+      parte.forEach(id => batch.update(fs.doc(this.db, 'notificacoes', id), { lida: true }));
+      try { await batch.commit(); }
+      catch (e) {
+        console.warn('marcarLidas (lote)', e);
+        for (const id of parte) {
+          try { await fs.updateDoc(fs.doc(this.db, 'notificacoes', id), { lida: true }); }
+          catch (e2) { falhas++; console.warn('marcarLidas', id, e2); }
+        }
+      }
+    }
+    if (falhas) throw new Error(`${falhas} aviso(s) não puderam ser marcados como lidos.`);
   }
   async marcarNotificacaoLida(id) {
-    const fs = this._F;
-    try { await fs.updateDoc(fs.doc(this.db, 'notificacoes', id), { lida: true }); } catch (e) { console.warn(e); }
+    try { await this._marcarLidas([id]); } catch (e) { console.warn(e); }
   }
   async marcarTodasLidas() {
-    const fs = this._F;
-    const naoLidas = this._notificacoes.filter(n => !n.lida);
-    if (!naoLidas.length) return;
-    const batch = fs.writeBatch(this.db);
-    naoLidas.forEach(n => batch.update(fs.doc(this.db, 'notificacoes', n.id), { lida: true }));
-    try { await batch.commit(); } catch (e) { console.warn(e); }
+    await this._marcarLidas(this._notificacoes.filter(n => !n.lida).map(n => n.id));
+  }
+  // Abrir o chamado/demanda conta como leitura dos avisos daquele registro.
+  async marcarLidasDoRegistro(registroId) {
+    if (!registroId) return;
+    const ids = this._notificacoes.filter(n => !n.lida && n.demandaId === registroId).map(n => n.id);
+    if (ids.length) { try { await this._marcarLidas(ids); } catch (e) { console.warn(e); } }
   }
   // Limpeza automática do próprio inbox (regras permitem o dono apagar as suas):
   // remove avisos JÁ LIDOS com mais de `dias` e o excedente acima de 300 (mais

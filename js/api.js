@@ -52,6 +52,11 @@ export const api = {
   claimsSync: (uid) => req('POST', '/claims/sync', { uid }),
   // v1.31: criação de credenciais pelo servidor (cadastro público desativado).
   criarCredencial: (email, senha, externo = false) => req('POST', '/usuarios/credencial', { email, senha, externo }),
+  // v3.1: notificações por e-mail (configuração só para gestores; envio no servidor).
+  emailConfig: () => req('GET', '/email/config'),
+  salvarEmailConfig: (config, segredos = {}) => req('PUT', '/email/config', { config, ...segredos }),
+  testarEmail: () => req('POST', '/email/teste'),
+  notificarEmail: (ids) => req('POST', '/notificacoes/email', { ids }),
 };
 
 // Roteamento híbrido. Fase 2 concluída: a API é o caminho de escrita PADRÃO

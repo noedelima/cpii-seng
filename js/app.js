@@ -289,12 +289,16 @@ function render() {
     const hash = location.hash || '#/';
     const rota = rotas.find(r => r.re.test(hash));
     renderCasca();
+    const foco = capturarFoco();
     main.replaceChildren();
     if (!rota) { location.hash = '#/'; return; }
     const m = hash.match(rota.re);
     // Título da aba do navegador acompanha a rota (achável entre várias abas).
     const t = typeof rota.titulo === 'function' ? rota.titulo(m) : rota.titulo;
     document.title = t ? `${t} · ${TITULO_BASE}` : TITULO_BASE;
+    // v3.1: abrir um chamado/demanda marca como lidos os avisos daquele registro.
+    const reg = hash.match(/^#\/(?:chamado|demanda)\/([\w-]+)$/);
+    if (reg) { const s = store(); if (s && s.user && typeof s.marcarLidasDoRegistro === 'function') s.marcarLidasDoRegistro(reg[1]); }
     try {
       main.append(rota.view(render, m[1]));
     } catch (e) {
@@ -304,8 +308,39 @@ function render() {
     // Navegar para outra página volta ao topo; rerenders da mesma rota preservam a rolagem.
     const soRota = hash.split('?')[0];
     if (soRota !== rotaAnterior) { rotaAnterior = soRota; window.scrollTo(0, 0); }
-    main.focus({ preventScroll: true });
+    if (!restaurarFoco(foco)) main.focus({ preventScroll: true });
   });
+}
+
+// v3.1: re-renders (busca dinâmica, atualizações ao vivo do Firestore) recriam a
+// página inteira — sem isto o cursor saía do campo enquanto o usuário digitava.
+// Guarda qual campo estava em foco (identificado pelo rótulo/placeholder e pela
+// posição entre os iguais) e devolve o foco e o cursor ao campo equivalente.
+const TIPOS_TEXTO = new Set(['text', 'search', 'email', 'url', 'tel', 'number', 'password', '']);
+function chaveCampo(n) {
+  return [n.tagName, n.type || '', n.getAttribute('aria-label') || n.getAttribute('placeholder') || n.name || n.id || ''].join('|');
+}
+function capturarFoco() {
+  const a = document.activeElement;
+  if (!a || !main.contains(a) || !/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return null;
+  const chave = chaveCampo(a);
+  const iguais = [...main.querySelectorAll(a.tagName)].filter(n => chaveCampo(n) === chave);
+  let ini = null, fim = null;
+  try { ini = a.selectionStart; fim = a.selectionEnd; } catch { /* tipo sem seleção */ }
+  return { chave, tag: a.tagName, idx: iguais.indexOf(a), valor: a.value, type: a.type, ini, fim };
+}
+function restaurarFoco(f) {
+  if (!f) return false;
+  const iguais = [...main.querySelectorAll(f.tag)].filter(n => chaveCampo(n) === f.chave);
+  const n = iguais[f.idx] || (iguais.length === 1 ? iguais[0] : null);
+  if (!n || n.disabled) return false;
+  // Em campos de busca, o que está digitado prevalece (o filtro alcança no próximo ciclo).
+  if (f.type === 'search' && n.value !== f.valor) n.value = f.valor;
+  n.focus({ preventScroll: true });
+  if (f.ini != null && TIPOS_TEXTO.has(n.type || '') && n.value === f.valor) {
+    try { n.setSelectionRange(f.ini, f.fim); } catch { /* tipo sem seleção */ }
+  }
+  return true;
 }
 
 // ---- Rodapé -------------------------------------------------------------------------

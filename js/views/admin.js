@@ -6,6 +6,7 @@ import { ROLES, CAMPI, roleNome, campusNome } from '../config.js';
 import { store } from '../store.js';
 import { can } from '../auth.js';
 import { DISCIPLINAS } from '../manut.js';
+import { secaoEmail } from './admin-email.js';
 
 let filtroLog = '';
 let abaAtual = null;
@@ -26,6 +27,10 @@ export function viewAdmin(rerender) {
   // ---- Aba: Parâmetros ------------------------------------------------------
   if (can(user, 'params')) {
     abas.push({ id: 'params', rotulo: 'Parâmetros do sistema', render: () => secaoParams(s, params) });
+  }
+  // ---- Aba: E-mail (notificações) — v3.1 -------------------------------------
+  if (can(user, 'params')) {
+    abas.push({ id: 'email', rotulo: 'E-mail', render: () => secaoEmail(s, rerender) });
   }
   // ---- Aba: Log de auditoria ------------------------------------------------
   if (can(user, 'log')) {
@@ -50,7 +55,7 @@ export function viewAdmin(rerender) {
   return frag(
     el('section', { class: 'hero' }, el('div', {},
       el('h1', {}, 'Administração'),
-      el('p', { class: 'sub' }, 'Cadastro de usuários, parâmetros de cálculo e auditoria.'))),
+      el('p', { class: 'sub' }, 'Cadastro de usuários, parâmetros de cálculo, envio de e-mails e auditoria.'))),
     barra,
     el('div', { class: 'aba-conteudo' }, ativa ? ativa.render() : null),
   );
