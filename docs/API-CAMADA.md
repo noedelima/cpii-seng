@@ -75,6 +75,9 @@ api/
 | `PATCH /api/chamados/{id}` | atualizar chamado (triagem, desfechos, diligência/SLA, comentários) | ✅ no ar |
 | `POST /api/claims/self` | sincroniza as custom claims do próprio token (Storage — ADR-002) | ✅ no ar |
 | `POST /api/claims/sync` | admin/chefe sincroniza as claims de um usuário (`{ uid }`) | ✅ no ar |
+| `GET/PUT /api/email/config` | configuração do envio de e-mails (Chefe/Admin; segredo cifrado, nunca devolvido) | 🆕 v3.1 — `EMAIL-NOTIFICACOES.md` |
+| `POST /api/email/teste` | e-mail de teste para o próprio gestor | 🆕 v3.1 |
+| `POST /api/notificacoes/email` | cópia por e-mail dos avisos do sino recém-criados | 🆕 v3.1 |
 
 **Roteamento no provider.** As guardas ficam no `FirebaseProvider` (métodos
 `criarDemanda/atualizarDemanda/setInterna/arquivar/resgatar/salvarProfissional/setParams`):

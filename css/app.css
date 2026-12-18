@@ -918,3 +918,38 @@ html[data-tema="escuro"] .btn-link { color: var(--acento); }
   .plano-linha { grid-template-columns: minmax(0, 1fr) auto; }
   .plano-linha select { grid-column: 1 / -1; }
 }
+
+/* ---- Administração › E-mail (v3.1) ------------------------------------------ */
+.email-admin { display: flex; flex-direction: column; gap: 16px; }
+.email-pilula { display: inline-flex; align-items: center; gap: 6px; font-size: .76rem; font-weight: 600; padding: 3px 10px; border-radius: 999px; white-space: nowrap; border: 1px solid; }
+.email-pilula::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.email-pilula.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+.email-pilula.falha { color: var(--perigo); background: var(--perigo-fundo); border-color: color-mix(in srgb, var(--perigo) 40%, transparent); }
+.email-pilula.neutro { color: var(--texto-2); background: var(--fundo-2); border-color: var(--borda); }
+.email-msg { font-size: .86rem; line-height: 1.5; margin: 10px 0 0; padding: 10px 12px; border-radius: var(--raio-sm); border-left: 4px solid; }
+.email-msg.ok { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+.email-msg.erro { border-color: var(--perigo); background: var(--perigo-fundo); }
+.email-msg.aviso { border-color: var(--ouro); background: var(--aviso-fundo); }
+.email-msg details, .email-resultado details { margin-top: 6px; font-size: .8rem; }
+.email-resultado code, .email-msg code { font-family: var(--mono); font-size: .78rem; word-break: break-word; display: block; margin-top: 4px; color: var(--texto-2); }
+.email-chave, .email-opcao { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--borda); border-radius: var(--raio-sm); cursor: pointer; transition: var(--transicao); }
+.email-chave > span, .email-opcao > span { display: flex; flex-direction: column; gap: 2px; }
+.email-chave input, .email-opcao input { margin-top: 3px; flex: none; width: 18px; height: 18px; }
+.email-chave:hover, .email-opcao:hover { background: var(--fundo-2); }
+.email-opcao:has(input:checked) { border-color: var(--acao); box-shadow: inset 0 0 0 1px var(--acao); }
+.email-modo { border: 0; padding: 0; margin: 4px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.email-modo legend, .email-tipos legend { font-weight: 600; font-size: .9rem; padding: 0; margin-bottom: 6px; }
+@media (max-width: 640px) { .email-modo { grid-template-columns: 1fr; } }
+.email-bloco { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: var(--raio-sm); background: var(--fundo-2); }
+.email-bloco[hidden] { display: none; }
+.email-bloco .btn { align-self: flex-start; }
+.email-grupos { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 640px) { .email-grupos { grid-template-columns: 1fr; } }
+.email-tipos { border: 1px solid var(--borda); border-radius: var(--raio-sm); padding: 10px 10px 6px; margin: 0; }
+.email-acoes { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+.email-ajuda { margin-top: 14px; font-size: .88rem; border-top: 1px solid var(--borda); padding-top: 12px; }
+.email-ajuda summary { cursor: pointer; font-weight: 600; color: var(--primario); }
+html[data-tema="escuro"] .email-ajuda summary { color: var(--acento); }
+.email-ajuda h4 { margin: 12px 0 4px; font-size: .88rem; }
+.email-ajuda ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 3px; }
+.email-bloco .btn.ghost { background: var(--card); border-color: var(--borda-forte); }

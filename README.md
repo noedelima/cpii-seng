@@ -41,7 +41,7 @@ contratação** (workflow v2 — BPMN “Atendimento de Chamados v2”).
   planejamento, carga por profissional (limite do art. 12) e monitor do art. 13.
 - **Perfis**: Campus, Engenharia, Chefe de Seção, CODIR e Administrador —
   com salvaguarda de sempre haver ao menos um administrador ativo.
-- **Notificações** (sino), **log de auditoria** imutável (admin), **arquivo
+- **Notificações** (sino) com **cópia por e-mail** opcional (Microsoft 365/Graph ou SMTP, configurada na Administração — [`docs/EMAIL-NOTIFICACOES.md`](docs/EMAIL-NOTIFICACOES.md)), **log de auditoria** imutável (admin), **arquivo
   morto** recuperável (30 dias), relatórios **PDF efêmeros** e **Excel** interno.
 - **Ajuda embutida**: manuais por perfil (Campus, Engenharia, CODIR) renderizados
   no app, com reproduções fiéis das telas e os fluxogramas do chamado e do ciclo

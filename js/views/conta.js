@@ -177,6 +177,7 @@ export function viewConta() {
         (prof && can(user, 'verInterno')) ? cardTarefas(s, user, null, { apenasProf: prof.id }) : null),
       el('div', { class: 'col' },
         cardNotificacoes(),
+        cardEmailPref(s, user),
         cartaoFoto,
         cartaoAusencias,
         el('section', { class: 'card' },
@@ -186,3 +187,29 @@ export function viewConta() {
 
 const linha = (rotulo, valor) => el('div', { class: 'linha-info' },
   el('span', { class: 'linha-rotulo' }, rotulo), el('span', { class: 'linha-valor' }, valor));
+
+// v3.1: preferência de receber os avisos do sino também por e-mail. Padrão:
+// ligado (o envio só acontece se a Chefia ativou o e-mail na Administração).
+function cardEmailPref(s, user) {
+  if (typeof s.getPrefsEmail !== 'function') return null;
+  const ck = el('input', { type: 'checkbox', disabled: true, 'aria-describedby': 'pref-email-hint' });
+  const status = el('span', { class: 'sub', role: 'status', 'aria-live': 'polite' });
+  s.getPrefsEmail().then((p) => { ck.checked = p.emailNotif !== false; ck.disabled = false; });
+  ck.addEventListener('change', async () => {
+    ck.disabled = true;
+    try {
+      await s.setPrefsEmail(ck.checked);
+      status.textContent = ck.checked ? 'Você receberá os avisos por e-mail.' : 'E-mails desligados para você.';
+    } catch {
+      ck.checked = !ck.checked;
+      toast('Não foi possível salvar a preferência.', 'erro');
+    }
+    ck.disabled = false;
+  });
+  return el('section', { class: 'card' },
+    el('h2', {}, 'Avisos por e-mail'),
+    el('label', { class: 'email-chave' }, ck,
+      el('span', {}, el('strong', {}, 'Receber os avisos do Portal também por e-mail'),
+        el('span', { class: 'campo-hint', id: 'pref-email-hint' }, `Enviados para ${user.email || 'o e-mail do seu cadastro'}, com um link para o Portal. Os avisos continuam no sino de qualquer forma.`))),
+    status);
+}

@@ -1,6 +1,6 @@
 rules_version = '2';
 // =============================================================================
-// Portal da Engenharia (cpii-seng) — Security Rules (Cloud Firestore) — v3.0
+// Portal da Engenharia (cpii-seng) — Security Rules (Cloud Firestore) — v3.1
 // Publicar com: firebase deploy --only firestore:rules --project cpii-seng
 //
 // v2.0 (ADR-004 — ENTRADA ÚNICA): chamado e demanda são FASES de um mesmo
@@ -817,10 +817,34 @@ service cloud.firestore {
 
     // ---------- configuração --------------------------------------------------------------
     match /config/{doc} {
-      allow read: if doc in ['params', 'transparencia']
-        || (doc == 'agenda' && (isEng() || isApoio()))
-        || (doc != 'agenda' && (isInterno() || isApoio()));
-      allow write: if isChefe();
+      // v3.1: config/email (envio de e-mails) é só dos gestores — tem segredos
+      // CIFRADOS (a chave fica no servidor) e dados de conta de serviço.
+      allow read: if (doc == 'email' && isChefe())
+        || (doc != 'email' && (doc in ['params', 'transparencia']
+          || (doc == 'agenda' && (isEng() || isApoio()))
+          || (doc != 'agenda' && (isInterno() || isApoio()))));
+      allow write: if isChefe() && (doc != 'email' || emailConfigOk());
+    }
+    function emailConfigOk() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['ativo', 'provedor', 'host', 'porta', 'seguranca', 'usuario', 'tenantId', 'clientId',
+                               'remetente', 'nomeRemetente', 'responderPara', 'urlPortal', 'tipos',
+                               'senhaCifrada', 'segredoCifrado', 'atualizadoEm', 'atualizadoPor', 'ultimoTeste'])
+        && d.get('ativo', false) is bool
+        && d.get('provedor', 'smtp') in ['smtp', 'graph']
+        && d.get('senhaCifrada', '') is string && d.get('senhaCifrada', '').size() <= 2000
+        && d.get('segredoCifrado', '') is string && d.get('segredoCifrado', '').size() <= 2000
+        && d.get('tipos', []) is list && d.get('tipos', []).size() <= 30;
+    }
+
+    // ---------- preferências pessoais (v3.1: e-mail de notificações) ------------
+    match /prefs/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['emailNotif', 'atualizadoEm'])
+        && request.resource.data.emailNotif is bool
+        && horaPlausivel(request.resource.data.atualizadoEm);
+      allow delete: if signedIn() && request.auth.uid == uid;
     }
 
     // ---------- diretório de roteamento de notificações (SEM nomes) -------------
